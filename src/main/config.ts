@@ -63,6 +63,7 @@ const DEFAULT_CONFIG: AppConfig = {
   lyricWindowWidth: 920,
   lyricWindowHeight: 150,
   lyricBgOpacity: 58,
+  lyricFontSize: 21,
   shortcuts: { ...DEFAULT_SHORTCUTS }
 }
 
@@ -150,6 +151,7 @@ export function readConfig(): AppConfig {
         600
       ),
       lyricBgOpacity: normalizeLyricSize(raw.lyricBgOpacity, DEFAULT_CONFIG.lyricBgOpacity, 0, 100),
+      lyricFontSize: normalizeLyricSize(raw.lyricFontSize, DEFAULT_CONFIG.lyricFontSize, 12, 48),
       shortcuts: normalizeShortcuts(raw.shortcuts)
     }
   } catch {
@@ -210,6 +212,14 @@ export function saveConfig(patch: Partial<AppConfig>): AppConfig {
       DEFAULT_CONFIG.lyricBgOpacity,
       0,
       100
+    )
+  }
+  if (patch.lyricFontSize !== undefined) {
+    next.lyricFontSize = normalizeLyricSize(
+      patch.lyricFontSize,
+      DEFAULT_CONFIG.lyricFontSize,
+      12,
+      48
     )
   }
   if (patch.shortcuts && typeof patch.shortcuts === 'object') {

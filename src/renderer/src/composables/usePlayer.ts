@@ -1,4 +1,4 @@
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import type { TrackGroup, TrackItem, WorkItem } from '../../../shared/types'
 
 export type RepeatMode = 'off' | 'all' | 'one'
@@ -33,6 +33,8 @@ interface PlayerState {
   videoFailed: boolean
   /** 当前轨只有下载地址、没有在线流，必须先下载 */
   needsDownload: boolean
+  /** 长时间卡在加载中（看门狗触发），用于弹窗提醒检查代理 */
+  stuck: boolean
 }
 
 interface PlayerPrefs {
@@ -167,8 +169,19 @@ const state = reactive<PlayerState>({
   sleepFading: false,
   resumedFrom: 0,
   videoFailed: false,
-  needsDownload: false
+  needsDownload: false,
+  stuck: false
 })
+
+// 加载态统一看门狗：任何来源把 loading 置 true 都开始计时，false 则清除。
+// 进度长时间不动时置 stuck，由 UI 弹窗提醒检查代理。
+watch(
+  () => state.loading,
+  (loading) => {
+    if (loading) armStuckWatch()
+    else clearStuckWatch()
+  }
+)
 
 // 用 video 元素承载所有媒体：它能播纯音频，也能在需要时显示视频画面。
 // 不挂到 DOM 时只输出声音；播放页会把它挂上以显示画面。
@@ -177,6 +190,32 @@ let pendingResume = 0
 let lastPersistAt = 0
 /** 上一次 timeupdate 观测到的进度，用于兜底判断媒体是否真在推进 */
 let lastObservedTime = 0
+/** 加载卡住看门狗：loading 持续且进度不动超过阈值时触发提醒 */
+let stuckTimer: ReturnType<typeof setInterval> | null = null
+const STUCK_MS = 20_000
+function clearStuckWatch(): void {
+  if (stuckTimer) {
+    clearInterval(stuckTimer)
+    stuckTimer = null
+  }
+}
+function armStuckWatch(): void {
+  clearStuckWatch()
+  state.stuck = false
+  stuckArmedAt = Date.now()
+  stuckTimer = setInterval(() => {
+    // 已不在加载，或进度已推进（lastObservedTime 变化）→ 取消
+    if (!state.loading || state.currentTime > lastObservedTime + 0.05) {
+      clearStuckWatch()
+      return
+    }
+    if (Date.now() - stuckArmedAt >= STUCK_MS) {
+      state.stuck = true
+      clearStuckWatch()
+    }
+  }, 2000)
+}
+let stuckArmedAt = 0
 let fadeTimer: ReturnType<typeof setInterval> | null = null
 let sleepTimer: ReturnType<typeof setInterval> | null = null
 
@@ -295,7 +334,10 @@ function ensureAudio(): HTMLVideoElement {
     // 兜底：waiting 后恢复播放时浏览器不一定再触发 playing/canplay，
     // 导致 loading 卡在 true。只要进度确实在前进，就说明在正常播放，清掉加载态。
     // 用「比上次更大」判断，避免 seek 后退或重复同一时刻误清。
-    if (el.currentTime > lastObservedTime + 0.05) state.loading = false
+    if (el.currentTime > lastObservedTime + 0.05) {
+      state.loading = false
+      clearStuckWatch()
+    }
     lastObservedTime = el.currentTime
     noteProgress(el.currentTime)
   })
@@ -716,6 +758,11 @@ export function showMediaIn(host: HTMLElement | null): void {
 /** 供播放页挂载画面用：返回当前媒体元素（首次调用会创建） */
 export function getMediaElement(): HTMLVideoElement {
   return ensureAudio()
+}
+
+/** 关闭卡住提醒弹窗时清除 stuck 标志 */
+export function dismissStuck(): void {
+  state.stuck = false
 }
 
 export function usePlayer() {

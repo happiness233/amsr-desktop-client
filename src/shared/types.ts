@@ -71,6 +71,8 @@ export interface AppConfig {
   lyricWindowHeight: number
   /** 桌面歌词背景透明度 0-100（0 全透明，100 不透明） */
   lyricBgOpacity: number
+  /** 桌面歌词字号（px），固定不随窗口缩放，12-48 */
+  lyricFontSize: number
   /** 全局快捷键 */
   shortcuts: ShortcutsConfig
 }
@@ -81,6 +83,8 @@ export interface LyricStyle {
   nextColor: string
   /** 背景透明度 0-100 */
   bgOpacity: number
+  /** 歌词字号（px），固定不随窗口缩放，12-48 */
+  fontSize: number
 }
 
 export interface LoginParam {

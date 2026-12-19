@@ -20,6 +20,7 @@ import LocalLibraryView from './views/LocalLibraryView.vue'
 import StatsView from './views/StatsView.vue'
 import UpdateDialog from './components/UpdateDialog.vue'
 import ProxyGuideDialog from './components/ProxyGuideDialog.vue'
+import LoadStuckDialog from './components/LoadStuckDialog.vue'
 import AppToast from './components/AppToast.vue'
 import { useCopy } from './composables/useCopy'
 import { useSession } from './composables/useSession'
@@ -800,6 +801,7 @@ onBeforeUnmount(() => {
       @install="installUpdateFromDialog"
     />
     <ProxyGuideDialog />
+    <LoadStuckDialog @open-settings="navigate('settings')" />
     <AppToast :text="copyToastText" />
   </div>
 </template>

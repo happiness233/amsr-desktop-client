@@ -13,7 +13,7 @@ let lastPayload: DesktopLyricPayload = {
 const lyricState: LyricWindowState = { visible: false, locked: false }
 
 /** 当前歌词配色（主进程缓存，供新窗口立即拿到） */
-let lyricStyle: LyricStyle = { color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58 }
+let lyricStyle: LyricStyle = { color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58, fontSize: 21 }
 
 export function setMainWindow(win: BrowserWindow): void {
   mainWindow = win
@@ -170,7 +170,8 @@ export function initLyricStyle(): void {
   lyricStyle = {
     color: cfg.lyricColor,
     nextColor: cfg.lyricNextColor,
-    bgOpacity: cfg.lyricBgOpacity
+    bgOpacity: cfg.lyricBgOpacity,
+    fontSize: cfg.lyricFontSize
   }
 }
 
@@ -178,15 +179,18 @@ export function initLyricStyle(): void {
 export function setLyricStyle(next: LyricStyle): LyricStyle {
   const cfg = readConfig()
   const opacity = typeof next?.bgOpacity === 'number' ? next.bgOpacity : cfg.lyricBgOpacity
+  const fontSize = typeof next?.fontSize === 'number' ? next.fontSize : cfg.lyricFontSize
   lyricStyle = {
     color: next?.color || cfg.lyricColor,
     nextColor: next?.nextColor || cfg.lyricNextColor,
-    bgOpacity: Math.round(Math.min(100, Math.max(0, opacity)))
+    bgOpacity: Math.round(Math.min(100, Math.max(0, opacity))),
+    fontSize: Math.round(Math.min(48, Math.max(12, fontSize)))
   }
   saveConfig({
     lyricColor: lyricStyle.color,
     lyricNextColor: lyricStyle.nextColor,
-    lyricBgOpacity: lyricStyle.bgOpacity
+    lyricBgOpacity: lyricStyle.bgOpacity,
+    lyricFontSize: lyricStyle.fontSize
   })
   if (lyricWindow && !lyricWindow.isDestroyed()) {
     lyricWindow.webContents.send('lyric:style', { ...lyricStyle })

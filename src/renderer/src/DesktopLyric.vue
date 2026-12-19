@@ -9,8 +9,9 @@ const payload = ref<DesktopLyricPayload>({
   hint: '还没有正在播放的作品'
 })
 const winState = ref<LyricWindowState>({ visible: true, locked: false })
-const style = ref<LyricStyle>({ color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58 })
-const fontSize = ref(21)
+const style = ref<LyricStyle>({ color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58, fontSize: 21 })
+/** 歌词字号取样式设置（固定值），不再随窗口高度缩放 */
+const fontSize = computed(() => style.value.fontSize ?? 21)
 let offData: (() => void) | undefined
 let offState: (() => void) | undefined
 let offStyle: (() => void) | undefined
@@ -132,8 +133,7 @@ function onResizeMove(e: PointerEvent): void {
   const h = Math.min(600, Math.max(72, startH + (e.clientY - startY)))
   lastW = w
   lastH = h
-  // 字号随高度变化，保持可读：基准 150px 高对应 21px
-  fontSize.value = Math.min(42, Math.max(12, Math.round((h / 150) * 21)))
+  // 字号固定，不随窗口高度缩放（由设置里的歌词字号控制）
   try {
     void window.api.lyric.resize(w, h, false)
   } catch {
