@@ -1,10 +1,10 @@
 import { app, BrowserWindow, nativeImage, shell } from 'electron'
-import { copyFileSync, existsSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { readConfig } from './config'
 import { setupHttpSessions } from './http'
 import { registerIpc } from './ipc'
 import { setMainWindow } from './lyricWindow'
+import { TRAY_ICON_DATA_URL } from './trayIcon'
 import { applyShortcuts, unregisterShortcuts } from './shortcuts'
 import { setupUpdater } from './updater'
 import {
@@ -22,18 +22,6 @@ if (process.platform === 'win32') app.setAppUserModelId('com.happiear.desktop')
 const userDataDir = join(app.getPath('appData'), 'HappiEar')
 app.setPath('userData', userDataDir)
 
-// 兼容旧目录：首次启动时把旧目录里的配置（含已登录 Token）复制过来
-try {
-  const target = join(userDataDir, 'config.json')
-  const legacy = join(app.getPath('appData'), 'amsr-one', 'config.json')
-  if (!existsSync(target) && existsSync(legacy)) {
-    mkdirSync(userDataDir, { recursive: true })
-    copyFileSync(legacy, target)
-  }
-} catch {
-  // 迁移失败不阻塞启动
-}
-
 // 打包版按设置决定是否启用 GPU；开发沙箱始终关闭，避免 GPU 进程崩溃
 const gpuAcceleration = app.isPackaged ? readConfig().gpuAcceleration : false
 if (!gpuAcceleration) {
@@ -50,11 +38,9 @@ if (!gotLock) {
 
 function getWindowIcon(): Electron.NativeImage | undefined {
   try {
-    const iconPath = join(app.getAppPath(), 'resources', 'icon.png')
-    if (existsSync(iconPath)) {
-      const img = nativeImage.createFromPath(iconPath)
-      if (!img.isEmpty()) return img
-    }
+    // 图标内嵌于代码中，避免仓库依赖外部资源文件
+    const img = nativeImage.createFromDataURL(TRAY_ICON_DATA_URL)
+    if (!img.isEmpty()) return img
   } catch {
     // 图标缺失时退回系统默认图标
   }

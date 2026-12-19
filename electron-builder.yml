@@ -9,10 +9,9 @@ directories:
 afterPack: scripts/afterPack.mjs
 files:
   - out/**/*
-  - resources/**/*
   - package.json
 win:
-  icon: resources/icon.ico
+  icon: build/icon.ico
   target:
     - nsis
 nsis:
