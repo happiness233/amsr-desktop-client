@@ -168,6 +168,10 @@ const addLoading = ref(false)
 const addErr = ref('')
 const addBusyId = ref('')
 const addPlaylists = ref<PlaylistItem[]>([])
+/** 在加入弹窗内新建播放列表（创建后自动加入当前作品） */
+const showCreateInAdd = ref(false)
+const createName = ref('')
+const createBusy = ref(false)
 
 function plTitle(p: PlaylistItem): string {
   if (p.name === '__SYS_PLAYLIST_LIKED') return '我喜欢的'
@@ -188,6 +192,8 @@ async function loadPlaylistStatus(): Promise<void> {
 
 async function openAdd(): Promise<void> {
   addErr.value = ''
+  showCreateInAdd.value = false
+  createName.value = ''
   showAdd.value = true
   addLoading.value = true
   try {
@@ -336,6 +342,35 @@ async function togglePlaylist(p: PlaylistItem): Promise<void> {
     addErr.value = e instanceof Error ? e.message : String(e)
   } finally {
     addBusyId.value = ''
+  }
+}
+
+/** 新建播放列表并把当前作品加入其中（一步到位） */
+async function createAndAddPlaylist(): Promise<void> {
+  const name = createName.value.trim()
+  if (!name || createBusy.value || !props.work.id) return
+  createBusy.value = true
+  addErr.value = ''
+  try {
+    const res = await window.api.playlist.create({
+      name,
+      description: '',
+      privacy: 0,
+      works: [props.work.id]
+    })
+    if (res.ok) {
+      createName.value = ''
+      showCreateInAdd.value = false
+      // 重新拉取列表与加入状态，让新列表立刻出现在弹窗里
+      await loadPlaylistStatus()
+      favMsg.value = `已新建《${session.nonPrivate ? '已隐藏' : name}》并加入该作品`
+    } else {
+      addErr.value = res.message || '新建播放列表失败'
+    }
+  } catch (e) {
+    addErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    createBusy.value = false
   }
 }
 
@@ -657,7 +692,7 @@ onMounted(() => {
           <div v-if="addLoading" class="add-empty">加载播放列表…</div>
           <div v-else-if="addErr" class="add-err">{{ addErr }}</div>
           <div v-else-if="addPlaylists.length === 0" class="add-empty">
-            还没有可用的播放列表，先到「播放列表」页新建一个。
+            还没有可用的播放列表，可在下方新建一个。
           </div>
           <div v-else class="add-list">
             <button
@@ -674,6 +709,34 @@ onMounted(() => {
               <span v-if="p.exist" class="add-added">已加入</span>
               <span class="add-count">{{ p.worksCount }} 部</span>
             </button>
+          </div>
+          <div v-if="!addLoading" class="add-create">
+            <template v-if="!showCreateInAdd">
+              <button type="button" class="add-create-btn" @click="showCreateInAdd = true; addErr = ''">
+                ＋ 新建播放列表
+              </button>
+            </template>
+            <template v-else>
+              <input
+                v-model="createName"
+                type="text"
+                class="add-create-input"
+                placeholder="输入新播放列表名称"
+                maxlength="60"
+                @keyup.enter="createAndAddPlaylist"
+              />
+              <button
+                type="button"
+                class="add-create-ok"
+                :disabled="createBusy || !createName.trim()"
+                @click="createAndAddPlaylist"
+              >
+                {{ createBusy ? '创建中…' : '创建并加入' }}
+              </button>
+              <button type="button" class="add-create-cancel" @click="showCreateInAdd = false; createName = ''">
+                取消
+              </button>
+            </template>
           </div>
         </div>
       </div>
@@ -1493,6 +1556,67 @@ onMounted(() => {
   flex-direction: column;
   gap: 4px;
   padding: 2px;
+}
+.add-create {
+  margin-top: 10px;
+  padding: 10px 4px 2px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.add-create-btn {
+  width: 100%;
+  min-height: 36px;
+  border: 1px dashed rgba(138, 180, 255, 0.4);
+  border-radius: 10px;
+  background: rgba(138, 180, 255, 0.06);
+  color: var(--accent-strong);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.add-create-btn:hover {
+  background: rgba(138, 180, 255, 0.14);
+}
+.add-create-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+}
+.add-create-input:focus {
+  border-color: var(--accent-strong);
+}
+.add-create-ok,
+.add-create-cancel {
+  flex: 0 0 auto;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.add-create-ok {
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.add-create-ok:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.add-create-cancel {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: var(--text-2);
 }
 .add-item {
   display: flex;
