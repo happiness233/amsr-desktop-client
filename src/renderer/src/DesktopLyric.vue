@@ -6,7 +6,8 @@ import { ICONS } from './icons'
 const payload = ref<DesktopLyricPayload>({
   current: '',
   next: '',
-  hint: '还没有正在播放的作品'
+  hint: '还没有正在播放的作品',
+  playing: false
 })
 const winState = ref<LyricWindowState>({ visible: true, locked: false })
 const style = ref<LyricStyle>({ color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58, fontSize: 21 })
@@ -103,6 +104,15 @@ async function close(): Promise<void> {
   }
 }
 
+/** 播放控制：转发到主窗口的 usePlayer（与托盘 / 快捷键同一条命令链路） */
+async function control(cmd: 'toggle-play' | 'prev' | 'next'): Promise<void> {
+  try {
+    await window.api.lyric.control(cmd)
+  } catch {
+    // 忽略
+  }
+}
+
 /* ---------- 拖拽调整大小 ---------- */
 const resizing = ref(false)
 let startX = 0
@@ -175,6 +185,23 @@ function stopResize(): void {
         >
           {{ mainLine }}
         </div>
+      </div>
+      <!-- 播放控制：上一首 / 播放暂停 / 下一首，hover 显示，锁定时隐藏 -->
+      <div v-if="!winState.locked && !isHint" class="ly-controls">
+        <button type="button" class="ly-ctrl" title="上一首" @click="control('prev')">
+          <span v-html="ICONS.prev"></span>
+        </button>
+        <button
+          type="button"
+          class="ly-ctrl ly-ctrl-main"
+          :title="payload.playing ? '暂停' : '播放'"
+          @click="control('toggle-play')"
+        >
+          <span v-html="payload.playing ? ICONS.pause : ICONS.play"></span>
+        </button>
+        <button type="button" class="ly-ctrl" title="下一首" @click="control('next')">
+          <span v-html="ICONS.next"></span>
+        </button>
       </div>
       <div v-if="!winState.locked" class="ly-tools">
         <button type="button" class="ly-btn" title="锁定（鼠标穿透）" @click="lock">
@@ -260,6 +287,55 @@ body {
   color: var(--text-2);
   text-shadow: none;
   letter-spacing: 0.6px;
+}
+.ly-controls {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 9px;
+  background: rgba(10, 13, 20, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  opacity: 0;
+  transition: opacity 0.15s;
+  -webkit-app-region: no-drag;
+}
+.ly-glass:hover .ly-controls {
+  opacity: 1;
+}
+.ly-ctrl {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.15s, color 0.15s;
+}
+.ly-ctrl:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+.ly-ctrl-main {
+  width: 28px;
+  height: 28px;
+  color: var(--text);
+}
+.ly-ctrl :deep(svg) {
+  width: 14px;
+  height: 14px;
+}
+.ly-ctrl-main :deep(svg) {
+  width: 16px;
+  height: 16px;
 }
 .ly-tools {
   position: absolute;

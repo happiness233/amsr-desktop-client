@@ -54,7 +54,7 @@ import {
 } from './workDurations'
 import { applyShortcuts } from './shortcuts'
 import { exportBackup, importBackup } from './backup'
-import { updateTrayState } from './tray'
+import { sendCommand, updateTrayState } from './tray'
 import { registerUiStateIpc } from './uiState'
 import {
   getLastLyricPayload,
@@ -285,6 +285,10 @@ export function registerIpc(): void {
   ipcMain.handle('lyric:set-locked', (_event, locked: boolean) => setLyricLocked(!!locked))
   ipcMain.handle('lyric:close', () => hideLyricWindow())
   ipcMain.handle('lyric:get-state', () => getLyricWindowState())
+  // 桌面歌词窗口的播放控制：转发到主窗口命令通道（与托盘 / 快捷键同一条链路）
+  ipcMain.handle('lyric:control', (_event, cmd: 'toggle-play' | 'prev' | 'next') => {
+    if (cmd === 'toggle-play' || cmd === 'prev' || cmd === 'next') sendCommand(cmd)
+  })
   ipcMain.handle('lyric:push', (_event, payload: DesktopLyricPayload) => {
     pushLyricPayload(payload ?? { current: '', next: '', hint: '' })
   })

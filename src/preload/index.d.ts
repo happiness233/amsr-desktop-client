@@ -124,6 +124,7 @@ export interface HappiEarApi {
     removeWorks(id: string, works: string[]): Promise<Result>
   }
   lyric: {
+    control(cmd: 'toggle-play' | 'prev' | 'next'): Promise<void>
     toggle(): Promise<LyricWindowState>
     setLocked(locked: boolean): Promise<LyricWindowState>
     close(): Promise<LyricWindowState>

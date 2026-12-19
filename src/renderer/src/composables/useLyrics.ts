@@ -147,19 +147,20 @@ const nextText = computed(() => {
   return state.lines[activeIndex.value + 1]?.text ?? ''
 })
 
-function buildPayload(): { current: string; next: string; hint: string } {
+function buildPayload(): { current: string; next: string; hint: string; playing: boolean } {
+  const playing = !!ps.playing
   if (session.nonPrivate) {
-    return { current: '歌词已隐藏', next: '非私人模式已开启', hint: '' }
+    return { current: '歌词已隐藏', next: '非私人模式已开启', hint: '', playing }
   }
-  if (!ps.current) return { current: '', next: '', hint: '还没有正在播放的作品' }
-  if (state.loading) return { current: '', next: '', hint: '歌词加载中…' }
+  if (!ps.current) return { current: '', next: '', hint: '还没有正在播放的作品', playing }
+  if (state.loading) return { current: '', next: '', hint: '歌词加载中…', playing }
   if (state.lines.length === 0) {
-    return { current: '', next: '', hint: state.error || '暂无歌词' }
+    return { current: '', next: '', hint: state.error || '暂无歌词', playing }
   }
   const idx = activeIndex.value
   const cur = idx >= 0 ? state.lines[idx]?.text ?? '' : ''
   const nxt = idx + 1 < state.lines.length ? state.lines[idx + 1]?.text ?? '' : ''
-  return { current: cur, next: nxt, hint: '' }
+  return { current: cur, next: nxt, hint: '', playing }
 }
 
 let lastPushed = ''

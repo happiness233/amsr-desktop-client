@@ -123,6 +123,7 @@ const api = {
       invoke('playlist:remove-works', id, works)
   },
   lyric: {
+    control: (cmd: 'toggle-play' | 'prev' | 'next') => invoke('lyric:control', cmd),
     toggle: () => invoke('lyric:toggle'),
     setLocked: (locked: boolean) => invoke('lyric:set-locked', locked),
     close: () => invoke('lyric:close'),

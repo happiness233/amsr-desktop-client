@@ -8,7 +8,8 @@ let lyricWindow: BrowserWindow | null = null
 let lastPayload: DesktopLyricPayload = {
   current: '',
   next: '',
-  hint: '还没有正在播放的作品'
+  hint: '还没有正在播放的作品',
+  playing: false
 }
 const lyricState: LyricWindowState = { visible: false, locked: false }
 
@@ -153,7 +154,8 @@ export function pushLyricPayload(payload: DesktopLyricPayload): void {
   lastPayload = {
     current: typeof payload?.current === 'string' ? payload.current : '',
     next: typeof payload?.next === 'string' ? payload.next : '',
-    hint: typeof payload?.hint === 'string' ? payload.hint : ''
+    hint: typeof payload?.hint === 'string' ? payload.hint : '',
+    playing: payload?.playing === true
   }
   if (lyricWindow && !lyricWindow.isDestroyed()) {
     lyricWindow.webContents.send('lyric:data', lastPayload)

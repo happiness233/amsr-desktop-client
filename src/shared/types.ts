@@ -313,6 +313,8 @@ export interface DesktopLyricPayload {
   current: string
   next: string
   hint: string
+  /** 当前是否在播放，用于歌词窗播放/暂停按钮图标 */
+  playing: boolean
 }
 
 export interface LyricWindowState {
