@@ -1,0 +1,1354 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import type { ShortcutFailure, ShortcutsConfig } from '../../../shared/types'
+import { useSession } from '../composables/useSession'
+import { isNetworkError } from '../utils/network'
+import { ICONS } from '../icons'
+import NetworkErrorHint from '../components/NetworkErrorHint.vue'
+
+const { state, loadSettings, refreshSession } = useSession()
+
+const host = ref('')
+const name = ref('')
+const password = ref('')
+const submitting = ref(false)
+const notice = ref<{ type: 'ok' | 'err'; text: string } | null>(null)
+const extraNotice = ref<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+const blackWorksText = ref('')
+const blackTagsText = ref('')
+
+const closeToTray = ref(true)
+const gpuAcceleration = ref(true)
+const proxyMode = ref<'auto' | 'direct' | 'system' | 'manual'>('auto')
+const proxyUrl = ref('')
+/** 手动代理端口：本机代理地址固定为 http://127.0.0.1:端口，只需填端口 */
+const proxyPort = ref('7890')
+/** true = 自行输入完整地址；false = 固定前缀只填端口 */
+const proxyUseFullUrl = ref(false)
+const proxyNotice = ref<{ type: 'ok' | 'err'; text: string } | null>(null)
+const proxyBusy = ref(false)
+
+/** 歌词配色 */
+const DEFAULT_LYRIC_COLOR = '#a9c6ff'
+const DEFAULT_LYRIC_NEXT = '#b9c2d0'
+const lyricColor = ref(DEFAULT_LYRIC_COLOR)
+const lyricNextColor = ref(DEFAULT_LYRIC_NEXT)
+const lyricBgOpacity = ref(58)
+const lyricPresets = [
+  { color: '#a9c6ff', next: '#b9c2d0', label: '默认蓝' },
+  { color: '#ff9e6e', next: '#d8b9a6', label: '暖橙' },
+  { color: '#6ee7b7', next: '#a7c9ba', label: '青绿' },
+  { color: '#f472b6', next: '#d7a9c4', label: '粉色' },
+  { color: '#fbbf24', next: '#d9c39a', label: '金黄' },
+  { color: '#ffffff', next: '#b9c2d0', label: '纯白' }
+]
+const lyricNotice = ref<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+/** 判断是否非本机代理地址（需切换到完整地址输入） */
+function isNonLocalProxy(url: string): boolean {
+  const value = (url || '').trim()
+  if (!value) return false
+  try {
+    const u = new URL(value)
+    return !['127.0.0.1', 'localhost', '::1'].includes(u.hostname)
+  } catch {
+    return true
+  }
+}
+
+/** 从已保存地址解析端口；仅本机地址拆分，其他地址保留完整值 */
+function parseProxyPort(url: string): string {
+  const value = (url || '').trim()
+  if (!value) return '7890'
+  try {
+    const u = new URL(value)
+    if (['127.0.0.1', 'localhost', '::1'].includes(u.hostname) && u.port) return u.port
+  } catch {
+    // 忽略
+  }
+  return '7890'
+}
+
+/** 端口拼成完整的本机代理地址 */
+function buildManualProxyUrl(): string {
+  const port = proxyPort.value.trim()
+  return port ? `http://127.0.0.1:${port}` : ''
+}
+
+/** 切换「固定端口 / 完整地址」输入方式，双向同步当前值 */
+function toggleProxyInputMode(): void {
+  if (proxyUseFullUrl.value) {
+    // 切回固定端口：从完整地址里提取端口
+    proxyUseFullUrl.value = false
+    proxyPort.value = parseProxyPort(proxyUrl.value)
+  } else {
+    // 切到完整地址：用端口拼出地址作为初值
+    proxyUseFullUrl.value = true
+    proxyUrl.value = buildManualProxyUrl()
+  }
+}
+
+const shortcutNotice = ref<{ type: 'ok' | 'err'; text: string } | null>(null)
+const shortcutFailures = ref<ShortcutFailure[]>([])
+const shortcutBusy = ref(false)
+const shortcuts = reactive<ShortcutsConfig>({
+  togglePlay: '',
+  prev: '',
+  next: '',
+  toggleLyric: '',
+  toggleWindow: ''
+})
+const shortcutFields: { key: keyof ShortcutsConfig; label: string; hint: string }[] = [
+  { key: 'togglePlay', label: '播放 / 暂停', hint: 'CommandOrControl+Alt+Space' },
+  { key: 'prev', label: '上一首', hint: 'CommandOrControl+Alt+Left' },
+  { key: 'next', label: '下一首', hint: 'CommandOrControl+Alt+Right' },
+  { key: 'toggleLyric', label: '桌面歌词开关', hint: 'CommandOrControl+Alt+L' },
+  { key: 'toggleWindow', label: '显示 / 隐藏主窗口', hint: 'CommandOrControl+Alt+H' }
+]
+
+/** 正在录制的快捷键字段，null 表示未录制 */
+const recordingKey = ref<keyof ShortcutsConfig | null>(null)
+
+/** 把键盘事件转换成 Electron accelerator 字符串；返回 null 表示仅按了修饰键/需忽略 */
+function keyToAccelerator(e: KeyboardEvent): string | null {
+  const code = e.code
+  // Esc 取消录制、Backspace 清空，由调用方处理
+  if (code === 'Escape' || code === 'Backspace') return null
+
+  const mods: string[] = []
+  if (e.ctrlKey) mods.push('CommandOrControl')
+  if (e.altKey) mods.push('Alt')
+  if (e.shiftKey) mods.push('Shift')
+  if (e.metaKey) mods.push('Super')
+
+  // 单独按下修饰键时不完成录制，等按下实际键
+  if (
+    ['ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight', 'MetaLeft', 'MetaRight'].includes(code)
+  ) {
+    return null
+  }
+
+  let key: string
+  if (/^Key[A-Z]$/.test(code)) key = code.slice(3)
+  else if (/^Digit[0-9]$/.test(code)) key = code.slice(5)
+  else if (/^Numpad[0-9]$/.test(code)) key = `num${code.slice(6)}`
+  else if (/^F([1-9]|1[0-2])$/.test(code)) key = code
+  else {
+    const named: Record<string, string> = {
+      Space: 'Space',
+      ArrowLeft: 'Left',
+      ArrowRight: 'Right',
+      ArrowUp: 'Up',
+      ArrowDown: 'Down',
+      Enter: 'Return',
+      Escape: 'Escape',
+      Tab: 'Tab',
+      Backspace: 'Backspace',
+      Delete: 'Delete',
+      Insert: 'Insert',
+      Home: 'Home',
+      End: 'End',
+      PageUp: 'PageUp',
+      PageDown: 'PageDown',
+      Minus: '-',
+      Equal: '=',
+      BracketLeft: '[',
+      BracketRight: ']',
+      Semicolon: ';',
+      Quote: "'",
+      Comma: ',',
+      Period: '.',
+      Slash: '/',
+      Backslash: '\\',
+      Backquote: '`'
+    }
+    key = named[code] ?? e.key.toUpperCase()
+  }
+  return [...mods, key].join('+')
+}
+
+function startRecording(key: keyof ShortcutsConfig): void {
+  recordingKey.value = key
+}
+
+function onRecordKeydown(e: KeyboardEvent, key: keyof ShortcutsConfig): void {
+  if (recordingKey.value !== key) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.code === 'Escape') {
+    recordingKey.value = null
+    return
+  }
+  if (e.code === 'Backspace') {
+    shortcuts[key] = ''
+    recordingKey.value = null
+    return
+  }
+  const acc = keyToAccelerator(e)
+  if (!acc) return
+  shortcuts[key] = acc
+  recordingKey.value = null
+}
+
+async function loadExtraSettings(): Promise<void> {
+  try {
+    const c = await window.api.settings.get()
+    blackWorksText.value = c.blackWorks.join('\n')
+    blackTagsText.value = c.blackTags.join('\n')
+    closeToTray.value = c.closeToTray
+    gpuAcceleration.value = c.gpuAcceleration
+    proxyMode.value = c.proxyMode
+    proxyUrl.value = c.proxyUrl
+    proxyPort.value = parseProxyPort(c.proxyUrl)
+    // 非本机地址（含自定义协议）自动切到完整地址输入
+    proxyUseFullUrl.value = isNonLocalProxy(c.proxyUrl)
+    lyricColor.value = c.lyricColor
+    lyricNextColor.value = c.lyricNextColor
+    lyricBgOpacity.value = c.lyricBgOpacity
+    shortcuts.togglePlay = c.shortcuts.togglePlay
+    shortcuts.prev = c.shortcuts.prev
+    shortcuts.next = c.shortcuts.next
+    shortcuts.toggleLyric = c.shortcuts.toggleLyric
+    shortcuts.toggleWindow = c.shortcuts.toggleWindow
+  } catch {
+    // 忽略加载失败
+  }
+}
+
+async function saveProxy(): Promise<void> {
+  if (proxyBusy.value) return
+  proxyBusy.value = true
+  proxyNotice.value = null
+  try {
+    if (proxyMode.value === 'manual') {
+      if (proxyUseFullUrl.value) {
+        const value = proxyUrl.value.trim()
+        if (!/^https?:\/\//i.test(value)) {
+          proxyNotice.value = { type: 'err', text: '完整地址需以 http:// 或 https:// 开头' }
+          return
+        }
+        try {
+          new URL(value)
+        } catch {
+          proxyNotice.value = { type: 'err', text: '代理地址格式不正确' }
+          return
+        }
+      } else {
+        const port = proxyPort.value.trim()
+        if (!/^\d{2,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+          proxyNotice.value = { type: 'err', text: '请输入有效端口（1-65535）' }
+          return
+        }
+        proxyUrl.value = buildManualProxyUrl()
+      }
+    }
+    const c = await window.api.settings.save({ proxyMode: proxyMode.value, proxyUrl: proxyUrl.value })
+    proxyMode.value = c.proxyMode
+    proxyUrl.value = c.proxyUrl
+    proxyPort.value = parseProxyPort(c.proxyUrl)
+    proxyUseFullUrl.value = isNonLocalProxy(c.proxyUrl)
+    proxyNotice.value = { type: 'ok', text: '代理设置已保存并生效' }
+  } catch (e) {
+    proxyNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  } finally {
+    proxyBusy.value = false
+  }
+}
+
+async function saveLyricStyle(): Promise<void> {
+  lyricNotice.value = null
+  try {
+    await window.api.lyric.setStyle({
+      color: lyricColor.value,
+      nextColor: lyricNextColor.value,
+      bgOpacity: lyricBgOpacity.value
+    })
+    lyricNotice.value = { type: 'ok', text: '歌词配色已保存并实时生效' }
+  } catch (e) {
+    lyricNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+function applyLyricPreset(preset: { color: string; next: string }): void {
+  lyricColor.value = preset.color
+  lyricNextColor.value = preset.next
+  void saveLyricStyle()
+}
+
+async function resetLyricWindowSize(): Promise<void> {
+  try {
+    await window.api.lyric.resize(920, 150)
+    lyricNotice.value = { type: 'ok', text: '桌面歌词窗口大小已恢复默认，下次打开生效' }
+  } catch (e) {
+    lyricNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+async function testProxyMode(mode: 'direct' | 'system' | 'manual'): Promise<void> {
+  if (proxyBusy.value) return
+  if (mode === 'manual') {
+    if (proxyUseFullUrl.value) {
+      const value = proxyUrl.value.trim()
+      if (!/^https?:\/\//i.test(value)) {
+        proxyNotice.value = { type: 'err', text: '完整地址需以 http:// 或 https:// 开头' }
+        return
+      }
+    } else {
+      const port = proxyPort.value.trim()
+      if (!/^\d{2,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+        proxyNotice.value = { type: 'err', text: '请输入有效端口（1-65535）' }
+        return
+      }
+      proxyUrl.value = buildManualProxyUrl()
+    }
+  }
+  proxyBusy.value = true
+  proxyNotice.value = { type: 'ok', text: '正在测试连接…' }
+  try {
+    const r = await window.api.proxy.test(mode)
+    proxyNotice.value = { type: r.ok ? 'ok' : 'err', text: r.ok ? r.message : `连接失败：${r.message}` }
+  } catch (e) {
+    proxyNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  } finally {
+    proxyBusy.value = false
+  }
+}
+
+onMounted(async () => {
+  await loadSettings()
+  host.value = state.host
+  await loadExtraSettings()
+})
+
+function linesToArr(text: string): string[] {
+  return text
+    .split(/[\n,，]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+async function saveBlacklist(): Promise<void> {
+  extraNotice.value = null
+  try {
+    const c = await window.api.settings.save({
+      blackWorks: linesToArr(blackWorksText.value),
+      blackTags: linesToArr(blackTagsText.value)
+    })
+    blackWorksText.value = c.blackWorks.join('\n')
+    blackTagsText.value = c.blackTags.join('\n')
+    extraNotice.value = { type: 'ok', text: '黑名单已保存' }
+  } catch (e) {
+    extraNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+async function toggleCloseToTray(): Promise<void> {
+  extraNotice.value = null
+  const next = !closeToTray.value
+  closeToTray.value = next
+  try {
+    const c = await window.api.settings.save({ closeToTray: next })
+    closeToTray.value = c.closeToTray
+    extraNotice.value = {
+      type: 'ok',
+      text: c.closeToTray
+        ? '已开启：关闭窗口时最小化到系统托盘，播放不中断'
+        : '已关闭：点击关闭将直接退出程序'
+    }
+  } catch (e) {
+    closeToTray.value = !next
+    extraNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+async function toggleGpuAcceleration(): Promise<void> {
+  extraNotice.value = null
+  const next = !gpuAcceleration.value
+  gpuAcceleration.value = next
+  try {
+    const c = await window.api.settings.save({ gpuAcceleration: next })
+    gpuAcceleration.value = c.gpuAcceleration
+    extraNotice.value = {
+      type: 'ok',
+      text: c.gpuAcceleration
+        ? '已开启 GPU 硬件加速，重启程序后生效'
+        : '已关闭 GPU 硬件加速，重启程序后生效'
+    }
+  } catch (e) {
+    gpuAcceleration.value = !next
+    extraNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+async function exportBackup(): Promise<void> {
+  extraNotice.value = null
+  try {
+    const res = await window.api.backup.export()
+    extraNotice.value = { type: res.ok ? 'ok' : 'err', text: res.message }
+  } catch (e) {
+    extraNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+async function importBackup(): Promise<void> {
+  extraNotice.value = null
+  try {
+    const res = await window.api.backup.import()
+    extraNotice.value = { type: res.ok ? 'ok' : 'err', text: res.message }
+  } catch (e) {
+    extraNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+const DEFAULT_SHORTCUTS: ShortcutsConfig = {
+  togglePlay: 'CommandOrControl+Alt+Space',
+  prev: 'CommandOrControl+Alt+Left',
+  next: 'CommandOrControl+Alt+Right',
+  toggleLyric: 'CommandOrControl+Alt+L',
+  toggleWindow: 'CommandOrControl+Alt+H'
+}
+
+async function saveShortcuts(): Promise<void> {
+  if (shortcutBusy.value) return
+  shortcutBusy.value = true
+  shortcutNotice.value = null
+  shortcutFailures.value = []
+  try {
+    const c = await window.api.settings.save({ shortcuts: { ...shortcuts } })
+    shortcuts.togglePlay = c.shortcuts.togglePlay
+    shortcuts.prev = c.shortcuts.prev
+    shortcuts.next = c.shortcuts.next
+    shortcuts.toggleLyric = c.shortcuts.toggleLyric
+    shortcuts.toggleWindow = c.shortcuts.toggleWindow
+    const res = await window.api.app.applyShortcuts()
+    if (res.ok) {
+      shortcutNotice.value = { type: 'ok', text: '全局快捷键已保存并生效' }
+    } else {
+      shortcutFailures.value = res.failed ?? []
+      shortcutNotice.value = { type: 'err', text: res.message || '部分快捷键注册失败' }
+    }
+  } catch (e) {
+    shortcutNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  } finally {
+    shortcutBusy.value = false
+  }
+}
+
+async function resetShortcuts(): Promise<void> {
+  shortcuts.togglePlay = DEFAULT_SHORTCUTS.togglePlay
+  shortcuts.prev = DEFAULT_SHORTCUTS.prev
+  shortcuts.next = DEFAULT_SHORTCUTS.next
+  shortcuts.toggleLyric = DEFAULT_SHORTCUTS.toggleLyric
+  shortcuts.toggleWindow = DEFAULT_SHORTCUTS.toggleWindow
+  await saveShortcuts()
+}
+
+async function handleLogin(): Promise<void> {
+  if (submitting.value) return
+  submitting.value = true
+  notice.value = null
+  try {
+    const result = await window.api.auth.login({
+      host: host.value,
+      name: name.value.trim(),
+      password: password.value
+    })
+    if (result.ok) {
+      notice.value = { type: 'ok', text: result.message }
+      password.value = ''
+      await refreshSession()
+    } else {
+      notice.value = { type: 'err', text: result.message }
+    }
+  } catch (e) {
+    notice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function handleCheck(): Promise<void> {
+  notice.value = null
+  await refreshSession()
+  notice.value = state.loggedIn
+    ? { type: 'ok', text: '登录有效' }
+    : { type: 'err', text: state.message || '未登录' }
+}
+
+async function handleClearToken(): Promise<void> {
+  if (!window.confirm('确定清除本机保存的 Token 吗？清除后需要重新登录。')) return
+  notice.value = null
+  await window.api.settings.save({ token: '' })
+  await refreshSession()
+  notice.value = { type: 'ok', text: '已清除本机保存的 Token' }
+}
+</script>
+
+<template>
+  <div class="settings">
+    <div class="inner">
+      <div class="page-head">
+        <h1>设置</h1>
+        <p>账号、窗口与托盘、全局快捷键和黑名单。地址与 Token 只保存在本机，不会上传。</p>
+      </div>
+
+      <div v-if="extraNotice" class="notice extra-notice" :class="extraNotice.type">
+        {{ extraNotice.text }}
+      </div>
+
+      <!-- 账号状态 -->
+      <section class="card status-card">
+        <div class="status-row">
+          <span class="status-dot" :class="{ on: state.loggedIn }"></span>
+          <div class="status-txt">
+            <div class="st-title">{{ state.loggedIn ? '已登录' : '未登录' }}</div>
+            <div class="st-sub">
+              {{ state.host || '尚未配置服务器地址' }}
+              <template v-if="state.loggedIn && state.user?.email">
+                · {{ state.nonPrivate ? '邮箱已隐藏' : state.user.email }}
+              </template>
+            </div>
+          </div>
+          <div class="status-actions">
+            <button type="button" class="btn-ghost" @click="handleCheck">校验当前登录</button>
+            <button type="button" class="btn-danger" @click="handleClearToken">清除 Token</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 网络代理 -->
+      <section class="card">
+        <div class="card-title">网络代理</div>
+        <p class="desc">
+          原网站服务端在部分网络环境下需要代理才能访问，这是网站的要求，并非软件本身需要。
+          默认“自动”会先直连，失败后再走系统代理。
+        </p>
+        <div class="proxy-modes">
+          <button
+            v-for="m in [
+              { key: 'auto', label: '自动（直连→系统代理）' },
+              { key: 'direct', label: '始终直连' },
+              { key: 'system', label: '系统代理（自动获取）' },
+              { key: 'manual', label: '手动指定' }
+            ]"
+            :key="m.key"
+            type="button"
+            class="proxy-mode"
+            :class="{ active: proxyMode === m.key }"
+            @click="proxyMode = m.key as typeof proxyMode"
+          >
+            {{ m.label }}
+          </button>
+        </div>
+        <div v-if="proxyMode === 'manual'" class="cfg-row">
+          <span class="k">{{ proxyUseFullUrl ? '完整地址' : '代理端口' }}</span>
+          <div v-if="!proxyUseFullUrl" class="proxy-port-wrap">
+            <span class="proxy-prefix">http://127.0.0.1:</span>
+            <input
+              v-model="proxyPort"
+              class="input proxy-port-input"
+              type="text"
+              inputmode="numeric"
+              maxlength="5"
+              placeholder="7890"
+              spellcheck="false"
+            />
+          </div>
+          <input
+            v-else
+            v-model="proxyUrl"
+            class="input"
+            type="text"
+            placeholder="http://127.0.0.1:7890 或 socks5://host:port"
+            spellcheck="false"
+          />
+          <button type="button" class="proxy-toggle" @click="toggleProxyInputMode">
+            {{ proxyUseFullUrl ? '固定为本机' : '取消固定' }}
+          </button>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn-primary" :disabled="proxyBusy" @click="saveProxy">
+            {{ proxyBusy ? '处理中…' : '保存代理设置' }}
+          </button>
+          <button type="button" class="btn-ghost" :disabled="proxyBusy" @click="testProxyMode('direct')">
+            测试直连
+          </button>
+          <button type="button" class="btn-ghost" :disabled="proxyBusy" @click="testProxyMode('system')">
+            测试系统代理
+          </button>
+          <button
+            v-if="proxyMode === 'manual'"
+            type="button"
+            class="btn-ghost"
+            :disabled="proxyBusy"
+            @click="testProxyMode('manual')"
+          >
+            测试手动代理
+          </button>
+        </div>
+        <div v-if="proxyNotice" class="notice" :class="proxyNotice.type">{{ proxyNotice.text }}</div>
+      </section>
+
+      <!-- 歌词外观 -->
+      <section class="card">
+        <div class="card-title">歌词外观</div>
+        <p class="desc">自定义歌词颜色，应用内歌词与桌面歌词同步生效；桌面歌词窗口可拖右下角调整大小。</p>
+        <div class="lyric-colors">
+          <label class="lyric-color-item">
+            <input v-model="lyricColor" type="color" class="color-input" @change="saveLyricStyle" />
+            <span>当前行</span>
+            <code>{{ lyricColor }}</code>
+          </label>
+          <label class="lyric-color-item">
+            <input v-model="lyricNextColor" type="color" class="color-input" @change="saveLyricStyle" />
+            <span>下一行</span>
+            <code>{{ lyricNextColor }}</code>
+          </label>
+        </div>
+        <div class="lyric-presets">
+          <button
+            v-for="p in lyricPresets"
+            :key="p.label"
+            type="button"
+            class="lyric-preset"
+            :title="p.label"
+            @click="applyLyricPreset(p)"
+          >
+            <span class="preset-dot" :style="{ background: p.color }"></span>
+            {{ p.label }}
+          </button>
+        </div>
+        <div class="lyric-opacity">
+          <span class="lbl">背景透明度</span>
+          <input
+            v-model.number="lyricBgOpacity"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            class="opacity-range"
+            @change="saveLyricStyle"
+          />
+          <span class="opacity-val">{{ lyricBgOpacity }}%</span>
+          <span class="hint">0 全透明，100 完全不透明</span>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn-ghost" @click="resetLyricWindowSize">恢复歌词窗口默认大小</button>
+        </div>
+        <div v-if="lyricNotice" class="notice" :class="lyricNotice.type">{{ lyricNotice.text }}</div>
+      </section>
+
+      <!-- 登录表单 -->
+      <section class="card">
+        <div class="card-title">服务器与账号</div>
+
+        <div class="form">
+          <label class="field">
+            <span class="lbl">服务器 API 地址</span>
+            <input
+              v-model="host"
+              class="input"
+              type="url"
+              placeholder="https://api.asmr-300.com"
+              spellcheck="false"
+              autocomplete="off"
+            />
+          </label>
+
+          <div class="row2">
+            <label class="field">
+              <span class="lbl">用户名 / 邮箱</span>
+              <input
+                v-model="name"
+                class="input"
+                type="text"
+                placeholder="name 或 email"
+                spellcheck="false"
+                autocomplete="off"
+              />
+            </label>
+            <label class="field">
+              <span class="lbl">密码</span>
+              <input
+                v-model="password"
+                class="input"
+                type="password"
+                placeholder="password"
+                autocomplete="off"
+                @keyup.enter="handleLogin"
+              />
+            </label>
+          </div>
+
+          <div class="actions">
+            <button type="button" class="btn-primary" :disabled="submitting" @click="handleLogin">
+              {{ submitting ? '登录中…' : '登录并获取 Token' }}
+            </button>
+            <span class="hint">请求会自动跟随系统代理（需先在代理软件中开启）</span>
+          </div>
+        </div>
+
+        <div v-if="notice" class="notice" :class="notice.type">
+          <span class="notice-ico" v-html="ICONS[notice.type === 'ok' ? 'check' : 'alert']"></span>
+          {{ notice.text }}
+        </div>
+        <NetworkErrorHint v-if="notice?.type === 'err' && isNetworkError(notice.text)" class="login-net-hint" />
+      </section>
+
+      <!-- 性能 -->
+      <section class="card">
+        <div class="card-title">性能</div>
+        <div class="switch-row">
+          <div class="switch-txt">
+            <div class="sw-title">启用 GPU 硬件加速</div>
+            <div class="sw-sub">
+              开启后滑动和动画更流畅；若显卡驱动异常导致闪退，可关闭并重启，重启后生效。
+            </div>
+          </div>
+          <button
+            type="button"
+            class="switch"
+            :class="{ on: gpuAcceleration }"
+            role="switch"
+            :aria-checked="gpuAcceleration"
+            :title="gpuAcceleration ? '当前：已启用（重启后生效）' : '当前：已关闭（重启后生效）'"
+            @click="toggleGpuAcceleration"
+          >
+            <span class="knob"></span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 备份 -->
+      <section class="card">
+        <div class="card-title">备份与恢复</div>
+        <p class="desc">
+          导出配置、界面状态、播放历史、收藏评分与备注为 JSON 文件；播放列表本身保存在网站，备份中只记录快照。
+        </p>
+        <div class="actions">
+          <button type="button" class="btn-primary" @click="exportBackup">导出备份</button>
+          <button type="button" class="btn-ghost" @click="importBackup">导入备份</button>
+          <span class="hint">备份文件包含登录 Token，请妥善保管</span>
+        </div>
+      </section>
+
+      <!-- 窗口与托盘 -->
+      <section class="card">
+        <div class="card-title">窗口与托盘</div>
+        <div class="switch-row">
+          <div class="switch-txt">
+            <div class="sw-title">关闭主窗口时最小化到系统托盘</div>
+            <div class="sw-sub">
+              开启后点窗口右上角关闭按钮只会隐藏窗口，音乐继续播放；从托盘图标右键可播放 / 切歌 / 切换桌面歌词，或选择「退出 HappiEar」真正退出。
+            </div>
+          </div>
+          <button
+            type="button"
+            class="switch"
+            :class="{ on: closeToTray }"
+            role="switch"
+            :aria-checked="closeToTray"
+            :title="closeToTray ? '当前：关闭窗口最小化到托盘' : '当前：关闭窗口直接退出'"
+            @click="toggleCloseToTray"
+          >
+            <span class="knob"></span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 全局快捷键 -->
+      <section class="card">
+        <div class="card-title">全局快捷键</div>
+        <div class="form">
+          <div v-for="f in shortcutFields" :key="f.key" class="shortcut-row">
+            <span class="sc-label">{{ f.label }}</span>
+            <button
+              type="button"
+              class="sc-input"
+              :class="{ recording: recordingKey === f.key }"
+              tabindex="0"
+              @click="startRecording(f.key)"
+              @keydown="onRecordKeydown($event, f.key)"
+            >
+              <template v-if="recordingKey === f.key">
+                <span class="rec-dot"></span> 请按下快捷键…（Esc 取消 / Backspace 清空）
+              </template>
+              <template v-else-if="shortcuts[f.key]">
+                {{ shortcuts[f.key] }}
+              </template>
+              <template v-else>
+                <span class="sc-placeholder">点击录入快捷键</span>
+              </template>
+            </button>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn-primary" :disabled="shortcutBusy" @click="saveShortcuts">
+            {{ shortcutBusy ? '应用中…' : '保存并应用快捷键' }}
+          </button>
+          <button type="button" class="btn-ghost" :disabled="shortcutBusy" @click="resetShortcuts">
+            恢复默认
+          </button>
+        </div>
+        <div class="hint sc-hint">
+          点击右侧输入框后直接按下组合键即可录入，无需手打。录制中按 Esc 取消、按 Backspace 清空。
+          若被其他程序占用会提示具体冲突项。
+        </div>
+        <div v-if="shortcutNotice" class="notice" :class="shortcutNotice.type">
+          <span class="notice-ico" v-html="ICONS[shortcutNotice.type === 'ok' ? 'check' : 'alert']"></span>
+          <span>{{ shortcutNotice.text }}</span>
+        </div>
+        <div v-if="shortcutFailures.length > 0" class="fail-list">
+          <div v-for="f in shortcutFailures" :key="f.action" class="fail-item">
+            <span class="fail-label">{{ f.label }}</span>
+            <code>{{ f.accelerator }}</code>
+            <span class="fail-st">注册失败</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 黑名单 -->
+      <section class="card">
+        <div class="card-title">黑名单</div>
+        <div class="form">
+          <div class="row2">
+            <label class="field">
+              <span class="lbl">作品黑名单（每行一个 RJ 号 / 作品 ID）</span>
+              <textarea
+                v-model="blackWorksText"
+                class="input textarea"
+                rows="3"
+                placeholder="RJ01683351"
+                spellcheck="false"
+              ></textarea>
+            </label>
+            <label class="field">
+              <span class="lbl">标签黑名单（每行一个标签）</span>
+              <textarea
+                v-model="blackTagsText"
+                class="input textarea"
+                rows="3"
+                placeholder="标签名"
+                spellcheck="false"
+              ></textarea>
+            </label>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn-primary" @click="saveBlacklist">保存黑名单</button>
+          <span class="hint">命中黑名单的作品会在全部 / 搜索 / 收藏 / 播放列表结果中被过滤</span>
+        </div>
+      </section>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.settings {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 28px 24px;
+}
+.inner {
+  max-width: 720px;
+  margin: 0 auto;
+}
+.page-head h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: 0.3px;
+}
+.page-head p {
+  margin: 7px 0 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+  line-height: 1.7;
+}
+.card {
+  margin-top: 18px;
+  padding: 20px 22px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--stroke);
+  background: rgba(18, 22, 32, 0.72);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+.card-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  margin-bottom: 16px;
+}
+.status-card {
+  margin-top: 20px;
+}
+.status-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--text-3);
+  flex: 0 0 9px;
+}
+.status-dot.on {
+  background: var(--ok);
+  box-shadow: 0 0 10px rgba(110, 231, 183, 0.65);
+}
+.status-txt {
+  min-width: 0;
+  flex: 1;
+}
+.st-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.st-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-actions {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.lbl {
+  margin-bottom: 7px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.input {
+  height: 38px;
+  width: 100%;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+.input::placeholder {
+  color: var(--text-3);
+}
+.input:focus {
+  border-color: rgba(138, 180, 255, 0.55);
+  background: rgba(255, 255, 255, 0.055);
+}
+.row2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.proxy-toggle {
+  flex: 0 0 auto;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s, border-color 0.15s;
+}
+.proxy-toggle:hover {
+  color: var(--accent-strong);
+  border-color: rgba(138, 180, 255, 0.45);
+}
+.lyric-colors {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.lyric-color-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.lyric-color-item code {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.color-input {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.lyric-presets {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.lyric-preset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.lyric-preset:hover {
+  color: var(--text);
+  border-color: rgba(138, 180, 255, 0.4);
+}
+.preset-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: 0 0 8px currentColor;
+}
+.lyric-opacity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.lyric-opacity .lbl {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.opacity-range {
+  flex: 1;
+  min-width: 120px;
+  max-width: 260px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.opacity-val {
+  min-width: 34px;
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.lyric-opacity .hint {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.proxy-port-wrap {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+.proxy-prefix {
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-right: 0;
+  border-radius: 10px 0 0 10px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-3);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.proxy-port-input {
+  border-radius: 0 10px 10px 0 !important;
+  flex: 1;
+  min-width: 0;
+}
+.proxy-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+.proxy-mode {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.proxy-mode:hover {
+  border-color: rgba(138, 180, 255, 0.4);
+  color: var(--text);
+}
+.proxy-mode.active {
+  border-color: rgba(138, 180, 255, 0.6);
+  background: rgba(138, 180, 255, 0.16);
+  color: var(--accent-strong);
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+.btn-primary {
+  height: 36px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.btn-ghost,
+.btn-danger {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-2);
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+.btn-ghost:hover {
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+.btn-danger:hover {
+  color: #ff9ea2;
+  border-color: rgba(229, 72, 77, 0.45);
+  background: rgba(229, 72, 77, 0.08);
+}
+.hint {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 16px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.notice.ok {
+  border: 1px solid rgba(110, 231, 183, 0.22);
+  background: rgba(110, 231, 183, 0.07);
+  color: var(--ok);
+}
+.notice.err {
+  border: 1px solid rgba(255, 120, 130, 0.22);
+  background: rgba(255, 120, 130, 0.07);
+  color: #ff9ea2;
+}
+.notice-ico {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.extra-notice {
+  margin-top: 14px;
+}
+.login-net-hint {
+  margin-top: 10px;
+}
+.input.textarea {
+  height: auto;
+  min-height: 70px;
+  padding: 9px 12px;
+  line-height: 1.6;
+  resize: vertical;
+  font-family: inherit;
+}
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+.switch-txt {
+  min-width: 0;
+}
+.sw-title {
+  font-size: 13px;
+  color: var(--text);
+}
+.sw-sub {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--text-3);
+}
+.switch {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  padding: 0;
+  cursor: pointer;
+  position: relative;
+  transition: background 0.18s, border-color 0.18s;
+}
+.switch .knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition: transform 0.18s, background 0.18s;
+}
+.switch.on {
+  background: rgba(138, 180, 255, 0.35);
+  border-color: rgba(138, 180, 255, 0.65);
+}
+.switch.on .knob {
+  transform: translateX(18px);
+  background: #fff;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sc-label {
+  flex: 0 0 132px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.sc-input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-family: ui-monospace, Consolas, "Microsoft YaHei UI", monospace;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: border-color 0.15s, background 0.15s;
+}
+.sc-input:hover {
+  border-color: rgba(138, 180, 255, 0.4);
+  background: rgba(138, 180, 255, 0.06);
+}
+.sc-input.recording {
+  border-color: rgba(138, 180, 255, 0.7);
+  background: rgba(138, 180, 255, 0.12);
+  color: var(--accent-strong);
+}
+.sc-placeholder {
+  color: var(--text-3);
+  font-family: inherit;
+}
+.rec-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: rec-pulse 1s ease-in-out infinite;
+}
+@keyframes rec-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.sc-hint {
+  margin-top: 10px;
+  line-height: 1.8;
+}
+.sc-hint code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-2);
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.fail-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.fail-item code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 120, 130, 0.12);
+  color: #ff9ea2;
+}
+.fail-st {
+  color: #ff9ea2;
+}
+</style>

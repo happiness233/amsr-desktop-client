@@ -1,0 +1,729 @@
+import { reactive } from 'vue'
+import type { TrackGroup, TrackItem, WorkItem } from '../../../shared/types'
+
+export type RepeatMode = 'off' | 'all' | 'one'
+
+interface PlayerState {
+  work: WorkItem | null
+  group: TrackGroup | null
+  queue: TrackItem[]
+  index: number
+  current: TrackItem | null
+  playing: boolean
+  loading: boolean
+  currentTime: number
+  duration: number
+  volume: number
+  muted: boolean
+  shuffle: boolean
+  repeat: RepeatMode
+  error: string
+  usingLow: boolean
+  /** 播放倍速 */
+  rate: number
+  /** 睡眠定时结束时间戳（毫秒），null 表示未开启 */
+  sleepUntil: number | null
+  /** 睡眠定时剩余秒数 */
+  sleepRemaining: number
+  /** 是否处于睡眠定时最后渐弱阶段 */
+  sleepFading: boolean
+  /** 本次播放从多少秒开始续播 */
+  resumedFrom: number
+  /** 视频轨内嵌播放失败（编码不受支持等），可改用外部播放器 */
+  videoFailed: boolean
+  /** 当前轨只有下载地址、没有在线流，必须先下载 */
+  needsDownload: boolean
+}
+
+interface PlayerPrefs {
+  volume: number
+  rate: number
+}
+
+interface ProgressEntry {
+  position: number
+  updatedAt: number
+}
+
+type ProgressMap = Record<string, ProgressEntry>
+
+const PREFS_KEY = 'playerPrefs'
+const PROGRESS_KEY = 'playbackProgress'
+const STATS_KEY = 'playStats'
+const RATE_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2]
+/** 音量可放大到 200%（超过推荐音量 100%） */
+const MAX_VOLUME = 2
+
+export interface PlayStatEntry {
+  count: number
+  lastAt: number
+  work: WorkItem
+  months: Record<string, number>
+}
+
+type PlayStatsMap = Record<string, PlayStatEntry>
+
+function loadPrefs(): PlayerPrefs {
+  try {
+    const raw = window.api.ui.getState<PlayerPrefs>(PREFS_KEY)
+    if (raw && typeof raw === 'object') {
+      return {
+        volume:
+          typeof raw.volume === 'number' && raw.volume >= 0 && raw.volume <= MAX_VOLUME
+            ? raw.volume
+            : 0.8,
+        rate: RATE_OPTIONS.includes(raw.rate) ? raw.rate : 1
+      }
+    }
+  } catch {
+    // 忽略
+  }
+  return { volume: 0.8, rate: 1 }
+}
+
+function savePrefs(): void {
+  try {
+    window.api.ui.setState(PREFS_KEY, { volume: state.volume, rate: state.rate })
+  } catch {
+    // 忽略
+  }
+}
+
+function loadProgressMap(): ProgressMap {
+  try {
+    const raw = window.api.ui.getState<ProgressMap>(PROGRESS_KEY)
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveProgressMap(map: ProgressMap): void {
+  try {
+    window.api.ui.setState(PROGRESS_KEY, map)
+  } catch {
+    // 忽略
+  }
+}
+
+function notePlayStat(work: WorkItem): void {
+  try {
+    const id = work?.id
+    if (!id) return
+    const plain = JSON.parse(JSON.stringify(work)) as WorkItem
+    const map = (window.api.ui.getState<PlayStatsMap>(STATS_KEY) ?? {}) as PlayStatsMap
+    const now = Date.now()
+    const month = new Date(now).toISOString().slice(0, 7)
+    const prev = map[id] ?? { count: 0, lastAt: 0, work: plain, months: {} }
+    prev.count += 1
+    prev.lastAt = now
+    prev.work = plain
+    prev.months = { ...(prev.months ?? {}), [month]: (prev.months?.[month] ?? 0) + 1 }
+    map[id] = prev
+    window.api.ui.setState(STATS_KEY, map)
+    window.dispatchEvent(new Event('happiear:stats-changed'))
+  } catch {
+    // 忽略
+  }
+}
+
+export function getPlayStats(): PlayStatsMap {
+  try {
+    return (window.api.ui.getState<PlayStatsMap>(STATS_KEY) ?? {}) as PlayStatsMap
+  } catch {
+    return {}
+  }
+}
+
+export function clearPlayStats(): void {
+  try {
+    window.api.ui.setState(STATS_KEY, null)
+  } catch {
+    // 忽略
+  }
+}
+
+const initialPrefs = loadPrefs()
+
+const state = reactive<PlayerState>({
+  work: null,
+  group: null,
+  queue: [],
+  index: -1,
+  current: null,
+  playing: false,
+  loading: false,
+  currentTime: 0,
+  duration: 0,
+  volume: initialPrefs.volume,
+  muted: false,
+  shuffle: false,
+  repeat: 'all',
+  error: '',
+  usingLow: false,
+  rate: initialPrefs.rate,
+  sleepUntil: null,
+  sleepRemaining: 0,
+  sleepFading: false,
+  resumedFrom: 0,
+  videoFailed: false,
+  needsDownload: false
+})
+
+// 用 video 元素承载所有媒体：它能播纯音频，也能在需要时显示视频画面。
+// 不挂到 DOM 时只输出声音；播放页会把它挂上以显示画面。
+let audio: HTMLVideoElement | null = null
+let pendingResume = 0
+let lastPersistAt = 0
+let fadeTimer: ReturnType<typeof setInterval> | null = null
+let sleepTimer: ReturnType<typeof setInterval> | null = null
+
+// Web Audio 增益：原生音量上限是 1.0，超过 100% 需要 GainNode 放大。
+// 只在首次把音量调到 >1 时懒建立音频图，避免影响正常的原生播放路径。
+let audioCtx: AudioContext | null = null
+let gainNode: GainNode | null = null
+let sourceNode: MediaElementAudioSourceNode | null = null
+
+/** 懒建立音频增益图；失败时返回 false，音量将回退到原生上限 1.0 */
+function ensureGainGraph(el: HTMLVideoElement): boolean {
+  if (gainNode) return true
+  try {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Ctx) return false
+    const ctx = new Ctx()
+    const source = ctx.createMediaElementSource(el)
+    const gain = ctx.createGain()
+    // 生效音量 = state.volume（0~2），静音与淡入淡出统一写到 gain
+    gain.gain.value = state.muted ? 0 : Math.min(MAX_VOLUME, Math.max(0, state.volume))
+    source.connect(gain)
+    gain.connect(ctx.destination)
+    audioCtx = ctx
+    sourceNode = source
+    gainNode = gain
+    if (ctx.state === 'suspended') void ctx.resume()
+    return true
+  } catch {
+    audioCtx = null
+    sourceNode = null
+    gainNode = null
+    return false
+  }
+}
+
+/** 当前可用于增益的音量值（考虑静音与淡出） */
+function effectiveVolume(): number {
+  if (state.muted) return 0
+  return Math.min(MAX_VOLUME, Math.max(0, state.volume))
+}
+
+/** 统一把音量写入增益节点或原生元素；内部值可为 0~2 */
+function writeVolume(value: number, el: HTMLVideoElement): void {
+  const v = Math.min(MAX_VOLUME, Math.max(0, value))
+  if (gainNode) {
+    gainNode.gain.value = v
+    // 走增益图时原生音量保持满格，避免二次衰减
+    el.volume = 1
+  } else {
+    el.volume = Math.min(1, v)
+  }
+}
+
+function progressKey(): string {
+  const w = state.work?.id || ''
+  const t = state.current?.key || ''
+  return w && t ? `${w}::${t}` : ''
+}
+
+function noteProgress(position: number, force = false): void {
+  const key = progressKey()
+  if (!key) return
+  const now = Date.now()
+  if (!force && now - lastPersistAt < 5000) return
+  lastPersistAt = now
+  const map = loadProgressMap()
+  map[key] = { position: Math.max(0, Math.floor(position)), updatedAt: now }
+  saveProgressMap(map)
+}
+
+function stopFade(): void {
+  if (fadeTimer) {
+    clearInterval(fadeTimer)
+    fadeTimer = null
+  }
+}
+
+/** 在指定时长内把音量渐变到 target，不修改 state.volume（用户设定值） */
+function fadeTo(target: number, durationMs: number, onDone?: () => void): void {
+  stopFade()
+  const el = audio
+  if (!el) {
+    onDone?.()
+    return
+  }
+  const to = Math.min(MAX_VOLUME, Math.max(0, target))
+  if (durationMs <= 0) {
+    writeVolume(to, el)
+    onDone?.()
+    return
+  }
+  const from = gainNode ? gainNode.gain.value : el.volume
+  const start = Date.now()
+  fadeTimer = setInterval(() => {
+    const ratio = Math.min(1, (Date.now() - start) / durationMs)
+    writeVolume(from + (to - from) * ratio, el)
+    if (ratio >= 1) {
+      stopFade()
+      onDone?.()
+    }
+  }, 50)
+}
+
+function ensureAudio(): HTMLVideoElement {
+  if (audio) return audio
+  const el = document.createElement('video')
+  el.preload = 'auto'
+  el.playsInline = true
+  el.volume = Math.min(1, state.volume)
+  el.playbackRate = state.rate
+
+  el.addEventListener('timeupdate', () => {
+    state.currentTime = el.currentTime
+    noteProgress(el.currentTime)
+  })
+  el.addEventListener('durationchange', () => {
+    if (Number.isFinite(el.duration) && el.duration > 0) state.duration = el.duration
+  })
+  el.addEventListener('loadedmetadata', () => {
+    state.duration =
+      Number.isFinite(el.duration) && el.duration > 0
+        ? el.duration
+        : state.current?.duration || 0
+    el.playbackRate = state.rate
+    if (pendingResume > 0 && Number.isFinite(el.duration) && pendingResume < el.duration - 5) {
+      el.currentTime = pendingResume
+      state.currentTime = pendingResume
+      state.resumedFrom = pendingResume
+    }
+    pendingResume = 0
+  })
+  el.addEventListener('play', () => {
+    state.playing = true
+    state.error = ''
+  })
+  el.addEventListener('pause', () => {
+    state.playing = false
+  })
+  el.addEventListener('waiting', () => {
+    state.loading = true
+  })
+  el.addEventListener('playing', () => {
+    state.loading = false
+    state.playing = true
+    state.error = ''
+  })
+  el.addEventListener('canplay', () => {
+    state.loading = false
+  })
+  el.addEventListener('ended', () => {
+    noteProgress(0, true)
+    onEnded()
+  })
+  el.addEventListener('error', () => {
+    onAudioError()
+  })
+  audio = el
+  // 恢复了上次 >100% 的音量时，首次创建媒体元素即建立增益图
+  if (state.volume > 1) {
+    if (ensureGainGraph(el)) writeVolume(effectiveVolume(), el)
+    else {
+      state.volume = 1
+      el.volume = 1
+    }
+  }
+  return el
+}
+
+function playAt(index: number, autoplay = true): void {
+  const len = state.queue.length
+  if (len === 0) return
+  const i = ((index % len) + len) % len
+  const track = state.queue[i]
+  if (!track) return
+  state.index = i
+  state.current = track
+  state.currentTime = 0
+  state.duration = track.duration || 0
+  state.error = ''
+  state.usingLow = false
+  state.loading = true
+  state.resumedFrom = 0
+  state.videoFailed = false
+  state.needsDownload = !!track.needsDownload
+  lastPersistAt = 0
+
+  const key = progressKey()
+  const saved = key ? loadProgressMap()[key] : undefined
+  pendingResume = saved && saved.position > 1 ? saved.position : 0
+
+  const el = ensureAudio()
+  el.src = track.streamUrl || track.lowUrl
+  el.playbackRate = state.rate
+  el.load()
+  if (autoplay) {
+    void el.play().catch((e: unknown) => {
+      const name = e instanceof Error ? e.name : ''
+      if (name === 'AbortError') return
+      if (name === 'NotAllowedError') {
+        state.loading = false
+        state.playing = false
+        state.error = '点击播放按钮开始'
+        return
+      }
+      if (!tryFallback()) {
+        state.loading = false
+        state.playing = false
+        if (state.needsDownload) {
+          state.error = '此视频需要先下载才能播放，请点下方「下载此视频」'
+        } else if (state.current?.isVideo) {
+          state.videoFailed = true
+          state.error = '视频播放失败：当前编码无法内嵌播放，可点下方「用外部播放器打开」'
+        } else {
+          state.error = '音频加载失败：请检查网络，或更换代理节点 / 刷新代理后重试'
+        }
+      }
+    })
+  } else {
+    state.loading = false
+  }
+}
+
+function tryFallback(): boolean {
+  const el = audio
+  const cur = state.current
+  if (!el || !cur) return false
+  if (!state.usingLow && cur.lowUrl) {
+    state.usingLow = true
+    state.loading = true
+    el.src = cur.lowUrl
+    el.playbackRate = state.rate
+    el.load()
+    void el.play().catch((e: unknown) => {
+      const name = e instanceof Error ? e.name : ''
+      if (name === 'AbortError') return
+      state.loading = false
+      state.playing = false
+      state.error = '音频加载失败：请检查网络，或更换代理节点 / 刷新代理后重试'
+    })
+    return true
+  }
+  return false
+}
+
+function onAudioError(): void {
+  if (tryFallback()) return
+  state.loading = false
+  state.playing = false
+  if (state.needsDownload) {
+    state.error = '此视频需要先下载才能播放，请点下方「下载此视频」'
+  } else if (state.current?.isVideo) {
+    state.videoFailed = true
+    state.error = '视频播放失败：当前编码无法内嵌播放，可点下方「用外部播放器打开」'
+  } else {
+    state.error = '音频加载失败：请检查网络，或更换代理节点 / 刷新代理后重试'
+  }
+}
+
+function randomOtherIndex(): number {
+  const len = state.queue.length
+  if (len <= 1) return state.index
+  let next = state.index
+  while (next === state.index) next = Math.floor(Math.random() * len)
+  return next
+}
+
+function onEnded(): void {
+  if (state.repeat === 'one') {
+    const el = ensureAudio()
+    el.currentTime = 0
+    void el.play().catch(() => undefined)
+    return
+  }
+  next(false)
+}
+
+/** 播放某个作品的某个音轨分组，从 startIndex 开始 */
+function playWork(work: WorkItem, group: TrackGroup, startIndex = 0): void {
+  state.work = work
+  state.group = group
+  state.queue = group.tracks
+  notePlayStat(work)
+  playAt(startIndex, true)
+  try {
+    const plainWork = JSON.parse(JSON.stringify(work)) as WorkItem
+    void window.api.history
+      .add({
+        work: plainWork,
+        playedAt: Date.now(),
+        trackTitle: group.tracks[startIndex]?.title ?? ''
+      })
+      .then(() => {
+        window.dispatchEvent(new Event('happiear:history-changed'))
+      })
+      .catch(() => undefined)
+  } catch {
+    // 忽略历史记录失败
+  }
+}
+
+function playTrack(trackIndex: number): void {
+  playAt(trackIndex, true)
+}
+
+function togglePlay(): void {
+  if (!state.current) return
+  const el = ensureAudio()
+  if (el.paused) {
+    state.error = ''
+    state.loading = true
+    if (!state.sleepFading && state.volume > 0) {
+      writeVolume(0, el)
+      fadeTo(effectiveVolume(), 500)
+    }
+    void el.play().catch((e: unknown) => {
+      const name = e instanceof Error ? e.name : ''
+      if (name === 'AbortError') return
+      stopFade()
+      if (audio) writeVolume(effectiveVolume(), audio)
+      state.loading = false
+      state.playing = false
+      state.error = '点击播放按钮开始'
+    })
+  } else {
+    if (state.sleepFading) {
+      el.pause()
+      return
+    }
+    fadeTo(0, 250, () => {
+      el.pause()
+      writeVolume(effectiveVolume(), el)
+    })
+  }
+}
+
+function next(manual = true): void {
+  if (state.queue.length === 0) return
+  if (!manual && state.repeat === 'one') {
+    const el = ensureAudio()
+    el.currentTime = 0
+    void el.play().catch(() => undefined)
+    return
+  }
+  const last = state.index === state.queue.length - 1
+  if (!manual && state.repeat === 'off' && !state.shuffle && last) {
+    state.playing = false
+    state.currentTime = 0
+    return
+  }
+  if (state.shuffle) {
+    playAt(randomOtherIndex(), true)
+    return
+  }
+  if (last && !manual && state.repeat === 'off') {
+    return
+  }
+  playAt(state.index + 1, true)
+}
+
+function prev(): void {
+  if (state.queue.length === 0) return
+  const el = ensureAudio()
+  if (el.currentTime > 3) {
+    el.currentTime = 0
+    state.currentTime = 0
+    noteProgress(0, true)
+    return
+  }
+  if (state.shuffle) {
+    playAt(randomOtherIndex(), true)
+    return
+  }
+  playAt(state.index - 1, true)
+}
+
+function seek(seconds: number): void {
+  if (!state.current) return
+  const el = ensureAudio()
+  const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : state.duration
+  if (!dur || dur <= 0) return
+  const t = Math.min(Math.max(0, seconds), dur)
+  el.currentTime = t
+  state.currentTime = t
+  noteProgress(t, true)
+}
+
+function setVolume(v: number): void {
+  const vol = Math.min(MAX_VOLUME, Math.max(0, v))
+  stopFade()
+  const el = ensureAudio()
+  // 超过 100% 时懒建立增益图；若建立失败则回退到原生上限
+  if (vol > 1 && !gainNode) {
+    const ok = ensureGainGraph(el)
+    if (!ok) {
+      state.volume = 1
+      state.muted = false
+      writeVolume(1, el)
+      savePrefs()
+      return
+    }
+  }
+  state.volume = vol
+  state.muted = vol === 0
+  writeVolume(effectiveVolume(), el)
+  // 保持原生 muted 同步，避免原生路径与增益路径状态不一致
+  el.muted = state.muted
+  savePrefs()
+}
+
+function toggleMute(): void {
+  const el = ensureAudio()
+  state.muted = !state.muted
+  el.muted = state.muted
+  writeVolume(effectiveVolume(), el)
+  if (!state.muted && state.volume === 0) {
+    state.volume = 0.6
+    writeVolume(0.6, el)
+    savePrefs()
+  }
+}
+
+function setRate(rate: number): void {
+  const r = RATE_OPTIONS.includes(rate) ? rate : 1
+  state.rate = r
+  if (audio) audio.playbackRate = r
+  savePrefs()
+}
+
+function cycleRate(): void {
+  const idx = RATE_OPTIONS.indexOf(state.rate)
+  setRate(RATE_OPTIONS[(idx + 1 + RATE_OPTIONS.length) % RATE_OPTIONS.length])
+}
+
+function finishSleep(): void {
+  if (sleepTimer) {
+    clearInterval(sleepTimer)
+    sleepTimer = null
+  }
+  state.sleepUntil = null
+  state.sleepRemaining = 0
+  state.sleepFading = false
+  fadeTo(0, 800, () => {
+    const el = audio
+    if (el) {
+      el.pause()
+      writeVolume(effectiveVolume(), el)
+    }
+  })
+}
+
+function tickSleep(): void {
+  if (!state.sleepUntil) return
+  const remain = Math.max(0, Math.ceil((state.sleepUntil - Date.now()) / 1000))
+  state.sleepRemaining = remain
+  if (remain <= 0) {
+    finishSleep()
+    return
+  }
+  if (remain <= 30 && !state.sleepFading) {
+    state.sleepFading = true
+    fadeTo(0, remain * 1000, () => {
+      if (sleepTimer) {
+        clearInterval(sleepTimer)
+        sleepTimer = null
+      }
+      state.sleepUntil = null
+      state.sleepRemaining = 0
+      state.sleepFading = false
+      const el = audio
+      if (el) {
+        el.pause()
+        writeVolume(effectiveVolume(), el)
+      }
+    })
+  }
+}
+
+/** minutes 为 null / 0 表示关闭睡眠定时 */
+function setSleepTimer(minutes: number | null): void {
+  if (sleepTimer) {
+    clearInterval(sleepTimer)
+    sleepTimer = null
+  }
+  stopFade()
+  state.sleepFading = false
+  if (audio) writeVolume(effectiveVolume(), audio)
+  if (!minutes || minutes <= 0) {
+    state.sleepUntil = null
+    state.sleepRemaining = 0
+    return
+  }
+  const ms = minutes * 60_000
+  state.sleepUntil = Date.now() + ms
+  state.sleepRemaining = Math.round(ms / 1000)
+  sleepTimer = setInterval(tickSleep, 1000)
+}
+
+function toggleShuffle(): void {
+  state.shuffle = !state.shuffle
+}
+
+function cycleRepeat(): void {
+  state.repeat = state.repeat === 'all' ? 'one' : state.repeat === 'one' ? 'off' : 'all'
+}
+
+/** 媒体元素的常驻隐藏宿主：播放页卸载或音频播放时把元素放回这里，保证播放不被中断 */
+let mediaHome: HTMLElement | null = null
+function getMediaHome(): HTMLElement {
+  if (!mediaHome) {
+    mediaHome = document.createElement('div')
+    mediaHome.style.cssText =
+      'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;left:-9999px;top:0;'
+    document.body.appendChild(mediaHome)
+  }
+  return mediaHome
+}
+
+/**
+ * 把媒体元素挂到指定容器以显示画面。
+ * 传 null 则放回隐藏宿主（仅输出声音）。移动元素不会中断播放。
+ */
+export function showMediaIn(host: HTMLElement | null): void {
+  const el = ensureAudio()
+  const target = host ?? getMediaHome()
+  if (el.parentElement !== target) target.appendChild(el)
+}
+
+/** 供播放页挂载画面用：返回当前媒体元素（首次调用会创建） */
+export function getMediaElement(): HTMLVideoElement {
+  return ensureAudio()
+}
+
+export function usePlayer() {
+  return {
+    state,
+    playWork,
+    playTrack,
+    togglePlay,
+    next,
+    prev,
+    seek,
+    setVolume,
+    toggleMute,
+    setRate,
+    cycleRate,
+    setSleepTimer,
+    toggleShuffle,
+    cycleRepeat
+  }
+}

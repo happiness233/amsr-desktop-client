@@ -1,0 +1,21 @@
+appId: com.happiear.desktop
+productName: HappiEar
+publish:
+  provider: generic
+  url: http://127.0.0.1:18090/updates/
+directories:
+  buildResources: build
+  output: dist
+afterPack: scripts/afterPack.mjs
+files:
+  - out/**/*
+  - resources/**/*
+  - package.json
+win:
+  icon: resources/icon.ico
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: HappiEar-Setup-${version}.${ext}

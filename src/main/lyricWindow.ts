@@ -1,0 +1,216 @@
+import { BrowserWindow, screen } from 'electron'
+import { join } from 'path'
+import type { DesktopLyricPayload, LyricStyle, LyricWindowState } from '../shared/types'
+import { readConfig, saveConfig } from './config'
+
+let mainWindow: BrowserWindow | null = null
+let lyricWindow: BrowserWindow | null = null
+let lastPayload: DesktopLyricPayload = {
+  current: '',
+  next: '',
+  hint: '还没有正在播放的作品'
+}
+const lyricState: LyricWindowState = { visible: false, locked: false }
+
+/** 当前歌词配色（主进程缓存，供新窗口立即拿到） */
+let lyricStyle: LyricStyle = { color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58 }
+
+export function setMainWindow(win: BrowserWindow): void {
+  mainWindow = win
+  win.on('closed', () => {
+    mainWindow = null
+    destroyLyricWindow()
+  })
+}
+
+function broadcastState(): void {
+  const snapshot = { ...lyricState }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('lyric:state', snapshot)
+  }
+  if (lyricWindow && !lyricWindow.isDestroyed()) {
+    lyricWindow.webContents.send('lyric:state', snapshot)
+  }
+}
+
+function applyLock(): void {
+  if (!lyricWindow || lyricWindow.isDestroyed()) return
+  if (lyricState.locked) {
+    lyricWindow.setIgnoreMouseEvents(true, { forward: true })
+  } else {
+    lyricWindow.setIgnoreMouseEvents(false)
+  }
+}
+
+function createLyricWindow(): BrowserWindow {
+  const { workArea } = screen.getPrimaryDisplay()
+  const cfg = readConfig()
+  const width = cfg.lyricWindowWidth
+  const height = cfg.lyricWindowHeight
+  const x = Math.round(workArea.x + (workArea.width - width) / 2)
+  const y = Math.round(workArea.y + (workArea.height - height) / 2)
+
+  const win = new BrowserWindow({
+    width,
+    height,
+    x,
+    y,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    show: false,
+    title: 'HappiEar 桌面歌词',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: false,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  win.setAlwaysOnTop(true, 'floating')
+
+  win.on('closed', () => {
+    if (lyricWindow === win) {
+      lyricWindow = null
+      lyricState.visible = false
+      lyricState.locked = false
+      broadcastState()
+    }
+  })
+
+  win.webContents.on('did-finish-load', () => {
+    if (win.isDestroyed()) return
+    win.webContents.send('lyric:data', lastPayload)
+    win.webContents.send('lyric:state', { ...lyricState })
+    win.webContents.send('lyric:style', { ...lyricStyle })
+  })
+
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return
+    if (lyricState.visible) win.showInactive()
+    applyLock()
+  })
+
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    void win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}#desktop-lyric`)
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'desktop-lyric' })
+  }
+  return win
+}
+
+export function toggleLyricWindow(): LyricWindowState {
+  if (lyricState.visible) {
+    hideLyricWindow()
+    return { ...lyricState }
+  }
+
+  lyricState.visible = true
+  lyricState.locked = false
+
+  if (!lyricWindow || lyricWindow.isDestroyed()) {
+    lyricWindow = createLyricWindow()
+  } else {
+    lyricWindow.webContents.send('lyric:data', lastPayload)
+    lyricWindow.showInactive()
+    applyLock()
+    broadcastState()
+  }
+  return { ...lyricState }
+}
+
+export function hideLyricWindow(): LyricWindowState {
+  if (lyricWindow && !lyricWindow.isDestroyed()) {
+    lyricWindow.hide()
+  }
+  lyricState.visible = false
+  lyricState.locked = false
+  applyLock()
+  broadcastState()
+  return { ...lyricState }
+}
+
+export function setLyricLocked(locked: boolean): LyricWindowState {
+  if (!lyricState.visible) return { ...lyricState }
+  lyricState.locked = !!locked
+  applyLock()
+  broadcastState()
+  return { ...lyricState }
+}
+
+export function getLyricWindowState(): LyricWindowState {
+  return { ...lyricState }
+}
+
+export function pushLyricPayload(payload: DesktopLyricPayload): void {
+  lastPayload = {
+    current: typeof payload?.current === 'string' ? payload.current : '',
+    next: typeof payload?.next === 'string' ? payload.next : '',
+    hint: typeof payload?.hint === 'string' ? payload.hint : ''
+  }
+  if (lyricWindow && !lyricWindow.isDestroyed()) {
+    lyricWindow.webContents.send('lyric:data', lastPayload)
+  }
+}
+
+export function getLastLyricPayload(): DesktopLyricPayload {
+  return { ...lastPayload }
+}
+
+/** 从配置初始化缓存配色（启动时调用） */
+export function initLyricStyle(): void {
+  const cfg = readConfig()
+  lyricStyle = {
+    color: cfg.lyricColor,
+    nextColor: cfg.lyricNextColor,
+    bgOpacity: cfg.lyricBgOpacity
+  }
+}
+
+/** 更新歌词配色并广播到桌面歌词窗口（同时持久化） */
+export function setLyricStyle(next: LyricStyle): LyricStyle {
+  const cfg = readConfig()
+  const opacity = typeof next?.bgOpacity === 'number' ? next.bgOpacity : cfg.lyricBgOpacity
+  lyricStyle = {
+    color: next?.color || cfg.lyricColor,
+    nextColor: next?.nextColor || cfg.lyricNextColor,
+    bgOpacity: Math.round(Math.min(100, Math.max(0, opacity)))
+  }
+  saveConfig({
+    lyricColor: lyricStyle.color,
+    lyricNextColor: lyricStyle.nextColor,
+    lyricBgOpacity: lyricStyle.bgOpacity
+  })
+  if (lyricWindow && !lyricWindow.isDestroyed()) {
+    lyricWindow.webContents.send('lyric:style', { ...lyricStyle })
+  }
+  return { ...lyricStyle }
+}
+
+export function getLyricStyle(): LyricStyle {
+  return { ...lyricStyle }
+}
+
+/** 桌面歌词窗口拖拽调整大小：即时应用；persist=true 时落盘 */
+export function resizeLyricWindow(width: number, height: number, persist = true): void {
+  const w = Math.round(Math.min(2400, Math.max(360, Number(width) || 0)))
+  const h = Math.round(Math.min(600, Math.max(72, Number(height) || 0)))
+  if (lyricWindow && !lyricWindow.isDestroyed()) {
+    lyricWindow.setSize(w, h)
+  }
+  if (persist) saveConfig({ lyricWindowWidth: w, lyricWindowHeight: h })
+}
+
+export function destroyLyricWindow(): void {
+  if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.destroy()
+  lyricWindow = null
+  lyricState.visible = false
+  lyricState.locked = false
+}
