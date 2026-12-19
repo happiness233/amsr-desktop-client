@@ -42,7 +42,7 @@ import {
 import { existsSync } from 'fs'
 import { pathToFileURL } from 'url'
 import { readConfig, saveConfig } from './config'
-import { applyManualProxy, probeAutoProxy, testProxy } from './http'
+import { applyDefaultSessionProxy, applyManualProxy, probeAutoProxy, testProxy } from './http'
 import { addHistory, clearHistory, listHistory } from './history'
 import { readLocalSubtitleFile, resolveLocalSubtitle, scanLocalSubtitles } from './localSubtitles'
 import { scanLocalLibrary } from './localLibrary'
@@ -77,9 +77,10 @@ export function registerIpc(): void {
   ipcMain.handle('settings:save', async (_event, patch: Partial<AppConfig>) => {
     const before = readConfig()
     const next = saveConfig(patch ?? {})
-    // 手动代理地址变更时立即应用到专用会话
+    // 代理地址 / 模式变更时立即应用到专用会话，并同步媒体用的默认会话
     if (patch && (patch.proxyUrl !== undefined || patch.proxyMode !== undefined)) {
       await applyManualProxy()
+      await applyDefaultSessionProxy()
     }
     // 服务器地址或账号变更时自动同步别名：按新账号的有效歌单清理旧映射
     if (patch && (patch.host !== undefined || patch.token !== undefined)) {

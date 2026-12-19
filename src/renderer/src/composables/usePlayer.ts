@@ -175,6 +175,8 @@ const state = reactive<PlayerState>({
 let audio: HTMLVideoElement | null = null
 let pendingResume = 0
 let lastPersistAt = 0
+/** 上一次 timeupdate 观测到的进度，用于兜底判断媒体是否真在推进 */
+let lastObservedTime = 0
 let fadeTimer: ReturnType<typeof setInterval> | null = null
 let sleepTimer: ReturnType<typeof setInterval> | null = null
 
@@ -290,6 +292,11 @@ function ensureAudio(): HTMLVideoElement {
 
   el.addEventListener('timeupdate', () => {
     state.currentTime = el.currentTime
+    // 兜底：waiting 后恢复播放时浏览器不一定再触发 playing/canplay，
+    // 导致 loading 卡在 true。只要进度确实在前进，就说明在正常播放，清掉加载态。
+    // 用「比上次更大」判断，避免 seek 后退或重复同一时刻误清。
+    if (el.currentTime > lastObservedTime + 0.05) state.loading = false
+    lastObservedTime = el.currentTime
     noteProgress(el.currentTime)
   })
   el.addEventListener('durationchange', () => {
@@ -358,6 +365,7 @@ function playAt(index: number, autoplay = true): void {
   state.error = ''
   state.usingLow = false
   state.loading = true
+  lastObservedTime = 0
   state.resumedFrom = 0
   state.videoFailed = false
   state.needsDownload = !!track.needsDownload
@@ -406,6 +414,7 @@ function tryFallback(): boolean {
   if (!state.usingLow && cur.lowUrl) {
     state.usingLow = true
     state.loading = true
+    lastObservedTime = 0
     el.src = cur.lowUrl
     el.playbackRate = state.rate
     el.load()

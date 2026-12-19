@@ -33,6 +33,15 @@ export async function setupHttpSessions(): Promise<void> {
   ])
   ready = true
   await applyManualProxy()
+  // 媒体元素走默认会话，必须与 API 统一代理链路
+  await applyDefaultSessionProxy()
+}
+
+/** 把手动代理地址规范化成 Electron 的 proxyRules 字符串 */
+function proxyRulesFromUrl(url: string): string {
+  // 支持 http=socks5= 前缀或纯 host:port，统一成 scheme 部分
+  const rule = url.includes('://') ? url.replace(/^([a-z0-9]+):\/\//i, '$1=') : url
+  return /^(socks5|socks4|http|https)=/i.test(rule) ? `${rule};${rule}` : `http=${rule};https=${rule}`
 }
 
 /** 当手动代理地址变更时调用；地址为空则手动会话也走直连 */
@@ -47,16 +56,45 @@ export async function applyManualProxy(): Promise<void> {
     await manual.setProxy({ mode: 'direct' })
     return
   }
-  // proxyRules 支持 http=socks5= 前缀或纯 host:port，统一成 scheme 部分
-  const rule = url.includes('://') ? url.replace(/^([a-z0-9]+):\/\//i, '$1=') : url
-  const rules = /^(socks5|socks4|http|https)=/i.test(rule)
-    ? `${rule};${rule}`
-    : `http=${rule};https=${rule}`
   await manual.setProxy({
     mode: 'fixed_servers',
-    proxyRules: rules,
+    proxyRules: proxyRulesFromUrl(url),
     proxyBypassRules: 'localhost,127.0.0.1,::1'
   })
+}
+
+/**
+ * 让渲染进程的 <video>/<audio> 媒体请求也遵循代理。
+ *
+ * apiFetch 用的是三个专用 partition，而媒体元素的 src 走的是 defaultSession，
+ * 两者互相独立。若不在这里同步，就会出现「API 能拿到流地址、但音频一直卡在加载中」。
+ * auto 模式无法在媒体元素上做请求级回退，统一用 system：系统未设代理时等价直连，
+ * 系统设了代理时正好走代理。
+ */
+export async function applyDefaultSessionProxy(): Promise<void> {
+  if (!app.isReady()) return
+  const cfg = readConfig()
+  const mode = cfg.proxyMode ?? 'auto'
+  const def = session.defaultSession
+  if (mode === 'manual') {
+    const url = cfg.proxyUrl.trim()
+    if (url) {
+      await def.setProxy({
+        mode: 'fixed_servers',
+        proxyRules: proxyRulesFromUrl(url),
+        proxyBypassRules: 'localhost,127.0.0.1,::1'
+      })
+      return
+    }
+    await def.setProxy({ mode: 'direct' })
+    return
+  }
+  if (mode === 'direct') {
+    await def.setProxy({ mode: 'direct' })
+    return
+  }
+  // system 与 auto 都走系统代理
+  await def.setProxy({ mode: 'system' })
 }
 
 function chooseSession(mode: 'direct' | 'system' | 'manual'): Session {
@@ -159,6 +197,7 @@ export async function probeAutoProxy(): Promise<{
       let switched = false
       if (current === 'auto') {
         saveConfig({ proxyMode: 'system' })
+        await applyDefaultSessionProxy()
         switched = true
       }
       return {
