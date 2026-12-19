@@ -2,7 +2,7 @@ appId: com.happiear.desktop
 productName: HappiEar
 publish:
   provider: generic
-  url: http://127.0.0.1:18090/updates/
+  url: https://github.com/happiness233/amsr-desktop-client/releases/latest/download/
 directories:
   buildResources: build
   output: dist

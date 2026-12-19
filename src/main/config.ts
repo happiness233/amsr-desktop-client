@@ -11,6 +11,36 @@ export const DEFAULT_SHORTCUTS: ShortcutsConfig = {
   toggleWindow: 'CommandOrControl+Alt+H'
 }
 
+const GITHUB_UPDATE_URL =
+  'https://github.com/happiness233/amsr-desktop-client/releases/latest/download/'
+const LEGACY_UPDATE_URL = /(?:127\.0\.0\.1|localhost):18090/i
+
+/** 旧版本写在配置里的本地更新源，自动迁移为 GitHub Releases 地址 */
+function normalizeUpdateUrl(v: unknown): string {
+  const s = typeof v === 'string' ? v.trim() : ''
+  if (!s || LEGACY_UPDATE_URL.test(s)) return GITHUB_UPDATE_URL
+  return s
+}
+
+let configMigrated = false
+
+/** 启动时把磁盘配置里的旧更新地址改写成新地址（保留其余字段） */
+function migrateConfigOnDisk(): void {
+  if (configMigrated) return
+  configMigrated = true
+  try {
+    const file = getConfigPath()
+    if (!existsSync(file)) return
+    const raw = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>
+    if (typeof raw.updateUrl === 'string' && raw.updateUrl.trim() !== normalizeUpdateUrl(raw.updateUrl)) {
+      raw.updateUrl = normalizeUpdateUrl(raw.updateUrl)
+      writeFileSync(file, JSON.stringify(raw, null, 2), 'utf-8')
+    }
+  } catch {
+    // 迁移失败不影响读取，内存里仍会使用新地址
+  }
+}
+
 const DEFAULT_CONFIG: AppConfig = {
   host: '',
   token: '',
@@ -24,7 +54,7 @@ const DEFAULT_CONFIG: AppConfig = {
   blackTags: [],
   closeToTray: true,
   gpuAcceleration: true,
-  updateUrl: 'http://127.0.0.1:18090/updates/',
+  updateUrl: GITHUB_UPDATE_URL,
   proxyMode: 'auto',
   proxyUrl: '',
   proxyGuideShown: false,
@@ -79,6 +109,7 @@ function normalizeShortcuts(raw: unknown): ShortcutsConfig {
 
 export function readConfig(): AppConfig {
   try {
+    migrateConfigOnDisk()
     const file = getConfigPath()
     if (!existsSync(file)) return { ...DEFAULT_CONFIG, shortcuts: { ...DEFAULT_SHORTCUTS } }
     const raw = JSON.parse(readFileSync(file, 'utf-8')) as Partial<AppConfig>
@@ -98,10 +129,7 @@ export function readConfig(): AppConfig {
       blackTags: asStringArray(raw.blackTags),
       closeToTray: raw.closeToTray !== false,
       gpuAcceleration: raw.gpuAcceleration !== false,
-      updateUrl:
-        typeof raw.updateUrl === 'string' && raw.updateUrl.trim()
-          ? raw.updateUrl.trim()
-          : DEFAULT_CONFIG.updateUrl,
+      updateUrl: normalizeUpdateUrl(raw.updateUrl),
       proxyMode: ['auto', 'direct', 'system', 'manual'].includes(raw.proxyMode ?? '')
         ? (raw.proxyMode as AppConfig['proxyMode'])
         : DEFAULT_CONFIG.proxyMode,
@@ -147,7 +175,7 @@ export function saveConfig(patch: Partial<AppConfig>): AppConfig {
   if (typeof patch.closeToTray === 'boolean') next.closeToTray = patch.closeToTray
   if (typeof patch.gpuAcceleration === 'boolean') next.gpuAcceleration = patch.gpuAcceleration
   if (typeof patch.updateUrl === 'string') {
-    next.updateUrl = patch.updateUrl.trim() || DEFAULT_CONFIG.updateUrl
+    next.updateUrl = normalizeUpdateUrl(patch.updateUrl)
   }
   if (patch.proxyMode && ['auto', 'direct', 'system', 'manual'].includes(patch.proxyMode)) {
     next.proxyMode = patch.proxyMode

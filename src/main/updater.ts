@@ -29,7 +29,10 @@ function setStatus(patch: Partial<UpdaterStatus>): void {
 }
 
 function feedUrl(): string {
-  return (readConfig().updateUrl || 'http://127.0.0.1:18090/updates/').trim()
+  return (
+    readConfig().updateUrl ||
+    'https://github.com/happiness233/amsr-desktop-client/releases/latest/download/'
+  ).trim()
 }
 
 /**
