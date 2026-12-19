@@ -519,6 +519,7 @@ interface UpdateDialogState {
   downloading: boolean
   progress: number
   downloaded: boolean
+  skipCount: number
 }
 const updateDialog = reactive<UpdateDialogState>({
   open: false,
@@ -528,7 +529,8 @@ const updateDialog = reactive<UpdateDialogState>({
   notes: '',
   downloading: false,
   progress: 0,
-  downloaded: false
+  downloaded: false,
+  skipCount: 0
 })
 let offUpdaterStatus: (() => void) | undefined
 
@@ -546,6 +548,8 @@ async function openUpdateDialogFromStatus(): Promise<void> {
   try {
     const s = await window.api.updater.status()
     if (!s.available || !s.version) return
+    const attempt = window.api.ui.getState<{ version?: string; count?: number }>('skipAttempt')
+    const skipCount = attempt?.version === s.version ? (attempt.count ?? 0) : 0
     Object.assign(updateDialog, {
       open: true,
       mode: 'available',
@@ -554,7 +558,8 @@ async function openUpdateDialogFromStatus(): Promise<void> {
       notes: s.releaseNotes || '',
       downloading: s.downloading,
       progress: s.progress,
-      downloaded: s.downloaded
+      downloaded: s.downloaded,
+      skipCount
     })
   } catch {
     // 忽略
@@ -573,7 +578,13 @@ async function skipUpdateFromDialog(): Promise<void> {
   const version = updateDialog.version
   if (!version) return
   try {
-    await window.api.updater.skip(version)
+    const r = await window.api.updater.skip(version)
+    // 第二次跳过后标记，下次检查更新不再提示；第一次只是关闭弹窗
+    if (r?.marked) {
+      updateDialog.skipCount = 0
+    } else {
+      updateDialog.skipCount = r?.count ?? updateDialog.skipCount + 1
+    }
     updateDialog.open = false
   } catch {
     // 忽略
@@ -795,6 +806,7 @@ onBeforeUnmount(() => {
       :downloading="updateDialog.downloading"
       :progress="updateDialog.progress"
       :downloaded="updateDialog.downloaded"
+      :skip-count="updateDialog.skipCount"
       @close="updateDialog.open = false"
       @update="startUpdateFromDialog"
       @skip="skipUpdateFromDialog"

@@ -184,7 +184,8 @@ const api = {
     check: () => invoke('updater:check'),
     download: () => invoke('updater:download'),
     install: () => invoke('updater:install'),
-    skip: (version: string) => invoke('updater:skip', version),
+    skip: (version: string) =>
+      invoke('updater:skip', version) as Promise<{ marked: boolean; count: number }>,
     onStatus: (cb: (status: unknown) => void) => {
       const listener = (_event: IpcRendererEvent, status: unknown): void => cb(status)
       ipcRenderer.on('updater:status', listener)

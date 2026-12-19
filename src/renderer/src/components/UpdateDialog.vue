@@ -12,11 +12,14 @@ const props = withDefaults(
     downloading?: boolean
     progress?: number
     downloaded?: boolean
+    /** 该版本已点过几次跳过：0 首次，1 表示再点一次就不再推送 */
+    skipCount?: number
   }>(),
   {
     downloading: false,
     progress: 0,
-    downloaded: false
+    downloaded: false,
+    skipCount: 0
   }
 )
 
@@ -76,10 +79,18 @@ function onMaskClick(): void {
             <button type="button" class="btn-primary" @click="emit('install')">重启并安装</button>
           </template>
           <template v-else>
-            <button type="button" class="btn-ghost" @click="emit('skip')">跳过更新</button>
-            <button type="button" class="btn-primary" :disabled="downloading" @click="emit('update')">
-              {{ downloading ? '下载中…' : '立即更新' }}
-            </button>
+            <div class="skip-hint">
+              <span v-if="skipCount >= 1" class="skip-warn">再跳过一次，本版本将不再推送更新提醒</span>
+              <span v-else class="skip-tip">跳过仅关闭本次提醒，手动「检查更新」仍可看到并更新</span>
+            </div>
+            <div class="foot-buttons">
+              <button type="button" class="btn-ghost" @click="emit('skip')">
+                {{ skipCount >= 1 ? '确认跳过（不再提醒）' : '跳过更新' }}
+              </button>
+              <button type="button" class="btn-primary" :disabled="downloading" @click="emit('update')">
+                {{ downloading ? '下载中…' : '立即更新' }}
+              </button>
+            </div>
           </template>
         </div>
       </div>
@@ -209,10 +220,29 @@ function onMaskClick(): void {
 }
 .update-foot {
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 16px 24px 20px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.skip-hint {
+  width: 100%;
+  text-align: right;
+  font-size: 11.5px;
+}
+.skip-tip {
+  color: var(--text-3);
+}
+.skip-warn {
+  color: #ff6b6b;
+  font-weight: 600;
+}
+.foot-buttons {
+  display: flex;
   justify-content: flex-end;
   gap: 12px;
-  padding: 18px 24px 20px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  width: 100%;
 }
 .btn-primary,
 .btn-ghost {

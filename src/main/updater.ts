@@ -18,6 +18,8 @@ const status: UpdaterStatus = {
 }
 
 let getWindow: () => BrowserWindow | null = () => null
+/** 本次检查是否由用户手动触发：手动时忽略跳过标记，保证总能看到并更新 */
+let manualCheck = false
 
 function pushStatus(): void {
   getWindow()?.webContents.send('updater:status', { ...status })
@@ -47,7 +49,7 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
   autoUpdater.autoInstallOnAppQuit = false
 
   ipcMain.handle('updater:status', () => ({ ...status }))
-  ipcMain.handle('updater:check', () => checkForUpdate())
+  ipcMain.handle('updater:check', () => checkForUpdate(true))
   ipcMain.handle('updater:download', () => downloadUpdate())
   ipcMain.handle('updater:install', () => {
     if (!status.downloaded) return
@@ -57,8 +59,25 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
     autoUpdater.quitAndInstall(false, true)
   })
   ipcMain.handle('updater:skip', (_event, version: string) => {
-    if (typeof version === 'string' && version.trim()) {
-      setUiState('skippedVersion', version.trim())
+    const v = typeof version === 'string' ? version.trim() : ''
+    let count = 0
+    let marked = false
+    if (v) {
+      // 第一次点跳过只关闭弹窗，不标记；第二次点才真正跳过该版本
+      const skipped = getUiState('skippedVersion')
+      if (skipped === v) {
+        marked = true
+      } else {
+        const attempt = getUiState('skipAttempt')
+        const same =
+          attempt && typeof attempt === 'object' && (attempt as { version?: string }).version === v
+        count = same ? Number((attempt as { count?: number }).count) + 1 : 1
+        setUiState('skipAttempt', { version: v, count })
+        if (count >= 2) {
+          setUiState('skippedVersion', v)
+          marked = true
+        }
+      }
     }
     setStatus({
       available: false,
@@ -69,6 +88,8 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
       error: '',
       releaseNotes: ''
     })
+    // 真正标记后清空状态机，保证下次检查更新仍能识别到新版本（用户可再次点更新）
+    return { marked, count }
   })
 
   autoUpdater.on('checking-for-update', () => {
@@ -77,7 +98,8 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
   autoUpdater.on('update-available', (info: UpdateInfo) => {
     const notes = typeof info.releaseNotes === 'string' ? info.releaseNotes : ''
     const skipped = getUiState('skippedVersion')
-    if (typeof skipped === 'string' && skipped === info.version) {
+    // 手动检查永远展示；仅自动检查时尊重"跳过标记"
+    if (!manualCheck && typeof skipped === 'string' && skipped === info.version) {
       setStatus({
         available: false,
         version: null,
@@ -139,8 +161,9 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
   }, 6 * 3600 * 1000)
 }
 
-/** 检查更新：从配置里读取更新源，可随时改地址后重试 */
-export async function checkForUpdate(): Promise<UpdaterStatus> {
+/** 检查更新：从配置里读取更新源，可随时改地址后重试。manual=true 表示用户主动检查 */
+export async function checkForUpdate(manual = false): Promise<UpdaterStatus> {
+  manualCheck = manual
   if (!app.isPackaged) {
     setStatus({ error: '', checking: false })
     return { ...status }

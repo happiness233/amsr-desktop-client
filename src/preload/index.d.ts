@@ -162,7 +162,7 @@ export interface HappiEarApi {
     check(): Promise<UpdaterStatus>
     download(): Promise<UpdaterStatus>
     install(): Promise<void>
-    skip(version: string): Promise<void>
+    skip(version: string): Promise<{ marked: boolean; count: number }>
     onStatus(cb: (status: UpdaterStatus) => void): () => void
   }
   ui: {
