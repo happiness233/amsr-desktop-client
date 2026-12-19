@@ -17,7 +17,7 @@ HappiEar 是一个本地运行的桌面音频 / 视频播放客户端。它使�
 | 构建 | electron-vite + Vite |
 | 样式 | Tailwind CSS |
 | 打包 | electron-builder（NSIS，Windows） |
-| 自动更新 | electron-updater（generic 静态更新源） |
+| 自动更新 | electron-updater（generic 更新源，GitHub Releases） |
 | 本地存储 | JSON 文件（配置、历史、界面状态、播放进度、别名映射） |
 | 下载对接 | aria2 / Motrix JSON-RPC |
 
@@ -37,7 +37,7 @@ HappiEar 是一个本地运行的桌面音频 / 视频播放客户端。它使�
 |---|---|
 | Windows 10 / 11（64 位） | 打开 [Releases 页面](https://github.com/happiness233/amsr-desktop-client/releases/latest)，下载最新的 `HappiEar-Setup-x.x.x.exe` 并双击安装 |
 
-- 当前版本：[v1.3.0 安装包](https://github.com/happiness233/amsr-desktop-client/releases/download/v1.3.0/HappiEar-Setup-1.3.0.exe)（约 110 MB）
+- 当前版本：[v1.3.1 安装包](https://github.com/happiness233/amsr-desktop-client/releases/download/v1.3.1/HappiEar-Setup-1.3.1.exe)（约 110 MB）
 - 安装时可选择安装目录；如需卸载，在「设置 → 应用」中卸载即可。
 - 普通用户请以 Releases 页面发布的安装包为准。
 
