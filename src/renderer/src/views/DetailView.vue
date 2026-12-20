@@ -172,6 +172,13 @@ const addPlaylists = ref<PlaylistItem[]>([])
 const showCreateInAdd = ref(false)
 const createName = ref('')
 const createBusy = ref(false)
+/** 加入弹窗内搜索播放列表 */
+const addSearch = ref('')
+const filteredAddPlaylists = computed(() => {
+  const kw = addSearch.value.trim().toLowerCase()
+  if (!kw) return addPlaylists.value
+  return addPlaylists.value.filter((p) => (p.name || '').toLowerCase().includes(kw))
+})
 
 function plTitle(p: PlaylistItem): string {
   if (p.name === '__SYS_PLAYLIST_LIKED') return '我喜欢的'
@@ -192,6 +199,7 @@ async function loadPlaylistStatus(): Promise<void> {
 
 async function openAdd(): Promise<void> {
   addErr.value = ''
+  addSearch.value = ''
   showCreateInAdd.value = false
   createName.value = ''
   showAdd.value = true
@@ -349,8 +357,14 @@ async function togglePlaylist(p: PlaylistItem): Promise<void> {
 async function createAndAddPlaylist(): Promise<void> {
   const name = createName.value.trim()
   if (!name || createBusy.value || !props.work.id) return
-  createBusy.value = true
   addErr.value = ''
+  // 本地已有同名列表时不重复创建，直接提示
+  const lower = name.toLowerCase()
+  if (addPlaylists.value.some((p) => (p.name || '').trim().toLowerCase() === lower)) {
+    addErr.value = '该播放列表已创建，请勿重复新建'
+    return
+  }
+  createBusy.value = true
   try {
     const res = await window.api.playlist.create({
       name,
@@ -690,13 +704,26 @@ onMounted(() => {
             </button>
           </div>
           <div v-if="addLoading" class="add-empty">加载播放列表…</div>
-          <div v-else-if="addErr" class="add-err">{{ addErr }}</div>
-          <div v-else-if="addPlaylists.length === 0" class="add-empty">
-            还没有可用的播放列表，可在下方新建一个。
-          </div>
-          <div v-else class="add-list">
-            <button
-              v-for="p in addPlaylists"
+          <template v-else>
+            <div v-if="addPlaylists.length > 0" class="add-search-wrap">
+              <input
+                v-model="addSearch"
+                type="text"
+                class="add-search"
+                placeholder="搜索播放列表名称…"
+                spellcheck="false"
+              />
+            </div>
+            <div v-if="addErr" class="add-err">{{ addErr }}</div>
+            <div v-else-if="addPlaylists.length === 0" class="add-empty">
+              还没有可用的播放列表，可在下方新建一个。
+            </div>
+            <div v-else-if="filteredAddPlaylists.length === 0" class="add-empty">
+              没有匹配的播放列表，换个关键词试试。
+            </div>
+            <div v-else class="add-list">
+              <button
+              v-for="p in filteredAddPlaylists"
               :key="p.id"
               type="button"
               class="add-item"
@@ -738,6 +765,7 @@ onMounted(() => {
               </button>
             </template>
           </div>
+          </template>
         </div>
       </div>
     </Transition>
@@ -1549,6 +1577,27 @@ onMounted(() => {
   margin: 8px 4px 2px;
   font-size: 11.5px;
   color: var(--text-2);
+}
+.add-search-wrap {
+  padding: 2px 2px 8px;
+}
+.add-search {
+  width: 100%;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+.add-search::placeholder {
+  color: var(--text-3);
+}
+.add-search:focus {
+  border-color: rgba(138, 180, 255, 0.55);
 }
 .add-list {
   overflow-y: auto;
