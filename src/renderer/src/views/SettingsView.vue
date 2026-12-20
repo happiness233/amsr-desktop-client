@@ -9,6 +9,10 @@ import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 const { state, loadSettings, refreshSession } = useSession()
 
 const host = ref('')
+/** 域名模式：single 单域名 / multi 多域名（逐个验证） */
+const hostMode = ref<'single' | 'multi'>('single')
+/** 多域名候选，按行输入 */
+const hostListText = ref('')
 const name = ref('')
 const password = ref('')
 const submitting = ref(false)
@@ -199,6 +203,8 @@ async function loadExtraSettings(): Promise<void> {
     blackTagsText.value = c.blackTags.join('\n')
     closeToTray.value = c.closeToTray
     gpuAcceleration.value = c.gpuAcceleration
+    hostMode.value = c.hostMode === 'multi' ? 'multi' : 'single'
+    hostListText.value = (c.apiHosts ?? []).join('\n') || c.host
     proxyMode.value = c.proxyMode
     proxyUrl.value = c.proxyUrl
     proxyPort.value = parseProxyPort(c.proxyUrl)
@@ -447,16 +453,47 @@ async function resetShortcuts(): Promise<void> {
   await saveShortcuts()
 }
 
+/** 切换单/多域名模式并持久化（不影响当前登录） */
+async function setHostMode(mode: 'single' | 'multi'): Promise<void> {
+  if (hostMode.value === mode) return
+  hostMode.value = mode
+  try {
+    const list = hostListText.value
+      .split(/[\n,，]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    await window.api.settings.save({ hostMode: mode, apiHosts: list })
+    notice.value = {
+      type: 'ok',
+      text: mode === 'multi' ? '已切换为多域名模式，登录时逐个验证候选地址' : '已切换为单域名模式'
+    }
+  } catch (e) {
+    notice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
+}
+
 async function handleLogin(): Promise<void> {
   if (submitting.value) return
   submitting.value = true
   notice.value = null
   try {
+    const hosts = hostMode.value === 'multi'
+      ? hostListText.value.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean)
+      : undefined
     const result = await window.api.auth.login({
       host: host.value,
+      hosts,
       name: name.value.trim(),
       password: password.value
     })
+    // 多域名登录成功后，把候选列表一并持久化
+    if (result.ok && hosts) {
+      try {
+        await window.api.settings.save({ hostMode: 'multi', apiHosts: hosts })
+      } catch {
+        // 保存失败不影响本次登录
+      }
+    }
     if (result.ok) {
       notice.value = { type: 'ok', text: result.message }
       password.value = ''
@@ -660,8 +697,27 @@ async function handleClearToken(): Promise<void> {
       <section class="card">
         <div class="card-title">服务器与账号</div>
 
+        <div class="host-mode-row">
+          <span class="lbl">域名模式</span>
+          <div class="host-mode-btns">
+            <button
+              type="button"
+              class="mode-btn"
+              :class="{ on: hostMode === 'single' }"
+              @click="setHostMode('single')"
+            >单域名</button>
+            <button
+              type="button"
+              class="mode-btn"
+              :class="{ on: hostMode === 'multi' }"
+              @click="setHostMode('multi')"
+            >多域名</button>
+          </div>
+          <span class="hint">多域名模式下登录会逐个验证候选地址，自动使用可用的那个</span>
+        </div>
+
         <div class="form">
-          <label class="field">
+          <label v-if="hostMode === 'single'" class="field">
             <span class="lbl">服务器 API 地址</span>
             <input
               v-model="host"
@@ -671,6 +727,16 @@ async function handleClearToken(): Promise<void> {
               spellcheck="false"
               autocomplete="off"
             />
+          </label>
+          <label v-else class="field">
+            <span class="lbl">服务器 API 地址（每行一个，登录时逐个验证）</span>
+            <textarea
+              v-model="hostListText"
+              class="input textarea"
+              rows="4"
+              spellcheck="false"
+              placeholder="https://api.asmr-300.com&#10;https://api.asmr.one"
+            ></textarea>
           </label>
 
           <div class="row2">
@@ -938,6 +1004,36 @@ async function handleClearToken(): Promise<void> {
   display: flex;
   gap: 8px;
   flex: 0 0 auto;
+}
+.host-mode-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.host-mode-btns {
+  display: flex;
+  gap: 8px;
+}
+.mode-btn {
+  min-width: 84px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.mode-btn:hover {
+  border-color: rgba(138, 180, 255, 0.4);
+}
+.mode-btn.on {
+  border-color: rgba(138, 180, 255, 0.55);
+  background: rgba(138, 180, 255, 0.16);
+  color: var(--text);
+  font-weight: 600;
 }
 .form {
   display: flex;

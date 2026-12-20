@@ -1069,32 +1069,53 @@ export async function controlAria2Task(gid: string, action: 'pause' | 'resume' |
   return res.ok ? { ok: true, message: '操作已提交' } : { ok: false, message: res.message }
 }
 
-export async function login({ host, name, password }: LoginParam): Promise<LoginResult> {
-  const base = normalizeHost(host)
-  if (!base) return { ok: false, message: '请先填写服务器 API 地址' }
-  if (!/^https?:\/\//i.test(base)) {
-    return { ok: false, message: '服务器地址需以 http:// 或 https:// 开头' }
-  }
+export async function login({ host, hosts, name, password }: LoginParam): Promise<LoginResult> {
   if (!name || !password) return { ok: false, message: '请输入用户名和密码' }
 
-  try {
-    const res = await apiFetch(`${base}/api/auth/me`, {
-      method: 'POST',
-      headers: baseHeaders(''),
-      body: JSON.stringify({ name, password }),
-      signal: AbortSignal.timeout(TIMEOUT_MS)
-    })
-    const data = await readJson(res)
-    if (!res.ok) {
-      const msg = extractError(data) ?? `登录失败（HTTP ${res.status}）`
-      return { ok: false, message: msg }
+  // 多域名模式：逐个尝试候选地址，取第一个登录成功者
+  const candidates = (Array.isArray(hosts) && hosts.length > 0 ? hosts : [host])
+    .map((h) => normalizeHost(h))
+    .filter(Boolean)
+  if (candidates.length === 0) return { ok: false, message: '请先填写服务器 API 地址' }
+  const invalid = candidates.find((h) => !/^https?:\/\//i.test(h))
+  if (invalid) return { ok: false, message: `服务器地址需以 http:// 或 https:// 开头：${invalid}` }
+
+  const failures: string[] = []
+  for (const base of candidates) {
+    try {
+      const res = await apiFetch(`${base}/api/auth/me`, {
+        method: 'POST',
+        headers: baseHeaders(''),
+        body: JSON.stringify({ name, password }),
+        signal: AbortSignal.timeout(TIMEOUT_MS)
+      })
+      const data = await readJson(res)
+      if (!res.ok) {
+        const msg = extractError(data) ?? `HTTP ${res.status}`
+        failures.push(`${base}：${msg}`)
+        continue
+      }
+      const token = typeof data?.token === 'string' ? data.token : ''
+      if (!token) {
+        failures.push(`${base}：返回数据中没有 token 字段`)
+        continue
+      }
+      // 成功：把当前生效的域名写入 host，后续所有 API 都用这个域名
+      saveConfig({ host: base, token })
+      const tried = candidates.length > 1 ? `（已尝试 ${failures.length + 1}/${candidates.length} 个域名）` : ''
+      return { ok: true, token, message: `获取 Token 成功${tried}` }
+    } catch (e) {
+      failures.push(`${base}：${errMessage(e)}`)
     }
-    const token = typeof data?.token === 'string' ? data.token : ''
-    if (!token) return { ok: false, message: '返回数据中没有 token 字段' }
-    saveConfig({ host: base, token })
-    return { ok: true, token, message: '获取 Token 成功' }
-  } catch (e) {
-    return { ok: false, message: `登录请求失败：${errMessage(e)}` }
+  }
+
+  const detail = failures.join('；')
+  return {
+    ok: false,
+    message:
+      candidates.length > 1
+        ? `所有域名均登录失败：${detail}。若这些域名已失效（404），请更换 API 地址；若该网站只有一个域名，请等待网站修复。`
+        : `登录请求失败：${detail}`
   }
 }
 

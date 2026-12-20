@@ -25,6 +25,10 @@ export interface ShortcutApplyResult extends Result {
 export interface AppConfig {
   /** 服务器 API 基址，例如 https://api.example.com */
   host: string
+  /** 域名模式：single 单域名 / multi 多域名（逐个验证，自动选用可用的） */
+  hostMode: 'single' | 'multi'
+  /** 多域名候选列表（multi 模式使用） */
+  apiHosts: string[]
   /** 登录后保存的 Token */
   token: string
   /** 非私人模式：隐藏封面、标签与名称 */
@@ -89,6 +93,8 @@ export interface LyricStyle {
 
 export interface LoginParam {
   host: string
+  /** 多域名候选；传入时逐个尝试登录，取第一个成功者 */
+  hosts?: string[]
   name: string
   password: string
 }

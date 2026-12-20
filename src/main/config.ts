@@ -43,6 +43,8 @@ function migrateConfigOnDisk(): void {
 
 const DEFAULT_CONFIG: AppConfig = {
   host: '',
+  hostMode: 'single',
+  apiHosts: [],
   token: '',
   nonPrivate: false,
   lrcFolder: '',
@@ -116,6 +118,8 @@ export function readConfig(): AppConfig {
     const raw = JSON.parse(readFileSync(file, 'utf-8')) as Partial<AppConfig>
     return {
       host: typeof raw.host === 'string' ? raw.host : '',
+      hostMode: raw.hostMode === 'multi' ? 'multi' : 'single',
+      apiHosts: asStringArray(raw.apiHosts),
       token: typeof raw.token === 'string' ? raw.token : '',
       nonPrivate: raw.nonPrivate === true,
       lrcFolder: typeof raw.lrcFolder === 'string' ? raw.lrcFolder : '',
@@ -163,6 +167,8 @@ export function saveConfig(patch: Partial<AppConfig>): AppConfig {
   const current = readConfig()
   const next: AppConfig = { ...current, shortcuts: { ...current.shortcuts } }
   if (typeof patch.host === 'string') next.host = patch.host.trim()
+  if (patch.hostMode === 'multi' || patch.hostMode === 'single') next.hostMode = patch.hostMode
+  if (Array.isArray(patch.apiHosts)) next.apiHosts = asStringArray(patch.apiHosts)
   if (typeof patch.token === 'string') next.token = patch.token.trim()
   if (typeof patch.nonPrivate === 'boolean') next.nonPrivate = patch.nonPrivate
   if (typeof patch.lrcFolder === 'string') next.lrcFolder = patch.lrcFolder.trim()

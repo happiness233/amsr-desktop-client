@@ -6,7 +6,9 @@ import { ICONS } from '../icons'
   <div class="net-hint" role="note">
     <span class="net-hint-ico" v-html="ICONS.alert"></span>
     <span class="net-hint-txt">
-      请检查代理是否中断，或节点是否失效：可尝试<b>更换节点</b>或<b>刷新代理</b>，然后点「重试」。
+      请检查代理是否中断或节点失效：可尝试<b>更换节点</b>、<b>刷新代理</b>后点「重试」。
+      也可能是当前域名已失效（404），请到<b>设置 → 服务器与账号</b>更换 API 地址并重新登录；
+      若该网站只有一个域名，请等待网站修复。
     </span>
   </div>
 </template>
