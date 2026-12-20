@@ -567,6 +567,9 @@ async function openUpdateDialogFromStatus(): Promise<void> {
 }
 
 async function startUpdateFromDialog(): Promise<void> {
+  // 乐观更新：点一次就立刻显示下载条，不等下载进度事件或返回值
+  updateDialog.downloading = true
+  updateDialog.progress = 0
   try {
     applyUpdaterStatus(await window.api.updater.download())
   } catch {

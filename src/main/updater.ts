@@ -198,18 +198,19 @@ export async function checkForUpdate(manual = false): Promise<UpdaterStatus> {
 }
 
 /** 下载更新：检查发现新版本后由用户点击触发 */
-export async function downloadUpdate(): Promise<UpdaterStatus> {
+export function downloadUpdate(): UpdaterStatus {
   if (!app.isPackaged || !status.available || status.downloaded || status.downloading) {
     return { ...status }
   }
   setStatus({ downloading: true, progress: 0, error: '' })
-  try {
-    await autoUpdater.downloadUpdate()
-  } catch (e) {
+  // 不 await 整个下载：进度由 download-progress 事件持续推送。
+  // 若在这里 await，IPC 会挂起直到下载完成，首次点击时渲染进程拿不到 downloading 状态，
+  // 下载条要等用户再点一次才出现。触发后立即返回当前状态，UI 立刻显示下载条。
+  void autoUpdater.downloadUpdate().catch((e: unknown) => {
     setStatus({
       downloading: false,
       error: e instanceof Error ? e.message : String(e)
     })
-  }
+  })
   return { ...status }
 }
