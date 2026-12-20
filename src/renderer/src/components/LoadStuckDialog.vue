@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { dismissStuck, usePlayer } from '../composables/usePlayer'
+import { dismissStuck, retryLoad, usePlayer } from '../composables/usePlayer'
 
 const emit = defineEmits<{ (e: 'open-settings'): void }>()
 const player = usePlayer()
@@ -46,7 +46,7 @@ function close(markDismissed: boolean): void {
 
 function retry(): void {
   close(false)
-  if (!ps.playing && ps.current) player.togglePlay()
+  retryLoad()
 }
 
 function goSettings(): void {

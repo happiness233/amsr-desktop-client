@@ -192,7 +192,31 @@ let lastPersistAt = 0
 let lastObservedTime = 0
 /** 加载卡住看门狗：loading 持续且进度不动超过阈值时触发提醒 */
 let stuckTimer: ReturnType<typeof setInterval> | null = null
+/** waiting 超时自动重载：代理晚连上时，媒体卡在缓冲，主动 load() 重试一次 */
+let waitingRetryTimer: ReturnType<typeof setTimeout> | null = null
+let waitingRetried = false
+const WAITING_RETRY_MS = 8_000
 const STUCK_MS = 20_000
+function clearWaitingRetry(): void {
+  if (waitingRetryTimer) {
+    clearTimeout(waitingRetryTimer)
+    waitingRetryTimer = null
+  }
+}
+/** 重新加载当前媒体（保留续播点），用于代理恢复后从卡住的缓冲中脱困 */
+function reloadCurrentMedia(): void {
+  const el = audio
+  if (!el || !state.current) return
+  const resumeAt = el.currentTime > 1 ? el.currentTime : (state.resumedFrom || 0)
+  try {
+    // load() 会重置媒体；在 loadedmetadata 里重新 seek 到续播点
+    pendingResume = resumeAt
+    el.load()
+    if (!el.paused) void el.play().catch(() => undefined)
+  } catch {
+    // 重载失败时保持原状态，交给看门狗提示用户
+  }
+}
 function clearStuckWatch(): void {
   if (stuckTimer) {
     clearInterval(stuckTimer)
@@ -354,6 +378,9 @@ function ensureAudio(): HTMLVideoElement {
       el.currentTime = pendingResume
       state.currentTime = pendingResume
       state.resumedFrom = pendingResume
+      // 同步观测基准，否则 timeupdate 会把续播点误判为「进度前进」而提前清 loading，
+      // 或反过来卡在缓冲时判断错乱
+      lastObservedTime = pendingResume
     }
     pendingResume = 0
   })
@@ -366,14 +393,32 @@ function ensureAudio(): HTMLVideoElement {
   })
   el.addEventListener('waiting', () => {
     state.loading = true
+    // 卡在缓冲时，若一段时间没有恢复，自动重载一次（代理晚连上的场景）
+    if (!waitingRetried) {
+      clearWaitingRetry()
+      waitingRetryTimer = setTimeout(() => {
+        waitingRetryTimer = null
+        waitingRetried = true
+        reloadCurrentMedia()
+      }, WAITING_RETRY_MS)
+    }
+  })
+  el.addEventListener('seeked', () => {
+    // seek 完成说明目标位置的数据已到位，可视为不再加载
+    lastObservedTime = el.currentTime
+    state.currentTime = el.currentTime
+    state.loading = false
+    clearWaitingRetry()
   })
   el.addEventListener('playing', () => {
     state.loading = false
     state.playing = true
     state.error = ''
+    clearWaitingRetry()
   })
   el.addEventListener('canplay', () => {
     state.loading = false
+    clearWaitingRetry()
   })
   el.addEventListener('ended', () => {
     noteProgress(0, true)
@@ -408,6 +453,8 @@ function playAt(index: number, autoplay = true): void {
   state.usingLow = false
   state.loading = true
   lastObservedTime = 0
+  waitingRetried = false
+  clearWaitingRetry()
   state.resumedFrom = 0
   state.videoFailed = false
   state.needsDownload = !!track.needsDownload
@@ -457,6 +504,8 @@ function tryFallback(): boolean {
     state.usingLow = true
     state.loading = true
     lastObservedTime = 0
+    waitingRetried = false
+    clearWaitingRetry()
     el.src = cur.lowUrl
     el.playbackRate = state.rate
     el.load()
@@ -763,6 +812,13 @@ export function getMediaElement(): HTMLVideoElement {
 /** 关闭卡住提醒弹窗时清除 stuck 标志 */
 export function dismissStuck(): void {
   state.stuck = false
+}
+
+/** 供卡顿提醒弹窗的「重试」按钮调用：重新加载媒体并重置重试计数 */
+export function retryLoad(): void {
+  waitingRetried = false
+  state.stuck = false
+  reloadCurrentMedia()
 }
 
 export function usePlayer() {
