@@ -11,7 +11,7 @@ const payload = ref<DesktopLyricPayload>({
 })
 const winState = ref<LyricWindowState>({ visible: true, locked: false })
 const style = ref<LyricStyle>({ color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58, fontSize: 21 })
-/** 歌词字号取样式设置（固定值），不再随窗口高度缩放 */
+/** 歌词字号严格取样式设置，不随窗口高度或当前句子长短变化 */
 const fontSize = computed(() => style.value.fontSize ?? 21)
 let offData: (() => void) | undefined
 let offState: (() => void) | undefined
@@ -27,24 +27,6 @@ const mainColor = computed(() => style.value.color || '#a9c6ff')
 const mainGlow = computed(() => hexToRgba(mainColor.value, 0.35))
 const glassBg = computed(() => `rgba(10, 13, 20, ${(style.value.bgOpacity ?? 58) / 100})`)
 
-/** 用 Canvas 测量文字宽度，长句自动缩小字号以完整显示，不被截断或遮挡 */
-const availWidth = ref(600)
-let measureCtx: CanvasRenderingContext2D | null = null
-const fittedFontSize = computed(() => {
-  const text = mainLine.value
-  if (!text || !measureCtx) return fontSize.value
-  measureCtx.font = `600 ${fontSize.value}px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif`
-  const w = measureCtx.measureText(text).width
-  if (w <= 0) return fontSize.value
-  const fit = Math.floor((fontSize.value * availWidth.value) / w)
-  return Math.max(12, Math.min(fontSize.value, fit))
-})
-
-function updateAvailWidth(): void {
-  // 左右内边距 + 右侧工具栏预留，避免文字被工具按钮 / 拖拽手柄遮挡
-  availWidth.value = Math.max(80, window.innerWidth - 156)
-}
-
 function hexToRgba(hex: string, alpha: number): string {
   const m = /^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(hex || '')
   if (!m) return `rgba(138,180,255,${alpha})`
@@ -52,13 +34,6 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 onMounted(async () => {
-  try {
-    measureCtx = document.createElement('canvas').getContext('2d')
-  } catch {
-    measureCtx = null
-  }
-  updateAvailWidth()
-  window.addEventListener('resize', updateAvailWidth)
   try {
     const p = await window.api.lyric.getPayload()
     if (p) payload.value = p
@@ -84,7 +59,6 @@ onBeforeUnmount(() => {
   offData?.()
   offState?.()
   offStyle?.()
-  window.removeEventListener('resize', updateAvailWidth)
   stopResize()
 })
 
@@ -143,14 +117,12 @@ function onResizeMove(e: PointerEvent): void {
   const h = Math.min(600, Math.max(72, startH + (e.clientY - startY)))
   lastW = w
   lastH = h
-  // 字号固定，不随窗口高度缩放（由设置里的歌词字号控制）
+  // 字号固定，不随窗口尺寸变化（由设置里的歌词字号控制）
   try {
     void window.api.lyric.resize(w, h, false)
   } catch {
     // 忽略
   }
-  // 窗口尺寸变化后重新测量可用宽度
-  requestAnimationFrame(updateAvailWidth)
 }
 
 function onResizeUp(): void {
@@ -180,7 +152,7 @@ function stopResize(): void {
           :style="
             isHint
               ? {}
-              : { color: mainColor, fontSize: fittedFontSize + 'px', textShadow: `0 2px 16px ${mainGlow}` }
+              : { color: mainColor, fontSize: fontSize + 'px', textShadow: `0 2px 16px ${mainGlow}` }
           "
         >
           {{ mainLine }}
@@ -269,17 +241,17 @@ body {
   flex: 1;
   min-width: 0;
   text-align: center;
-  padding: 0 44px;
+  padding: 0 44px 12px;
 }
 .ly-cur {
   font-size: 21px;
   font-weight: 600;
   letter-spacing: 0.5px;
   color: var(--accent-strong);
-  /* 单列完整显示：字号已按宽度自动缩放；极端长句再折行，绝不截断或遮挡 */
+  /* 字号严格固定；超长句自动折行，不截断，被窗口裁切时可拖大歌词框 */
   overflow-wrap: anywhere;
   word-break: break-word;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 .ly-cur.hint {
   font-size: 14px;

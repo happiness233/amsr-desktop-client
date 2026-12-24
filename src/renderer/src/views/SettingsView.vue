@@ -633,7 +633,7 @@ async function handleClearToken(): Promise<void> {
       <!-- 歌词外观 -->
       <section class="card">
         <div class="card-title">歌词外观</div>
-        <p class="desc">自定义歌词颜色与字号，应用内歌词与桌面歌词同步生效；字号固定，窗口可拖右下角调整大小但不会改变字号。</p>
+        <p class="desc">自定义歌词颜色与字号，应用内歌词与桌面歌词同步生效；字号严格固定，不随句子长短或窗口大小变化，长句自动折行。窗口可拖右下角调整大小。</p>
         <div class="lyric-colors">
           <label class="lyric-color-item">
             <input v-model="lyricColor" type="color" class="color-input" @change="saveLyricStyle" />
@@ -685,7 +685,7 @@ async function handleClearToken(): Promise<void> {
             @change="saveLyricStyle"
           />
           <span class="opacity-val">{{ lyricFontSize }}px</span>
-          <span class="hint">字号固定，不随歌词窗口大小缩放</span>
+          <span class="hint">严格按此字号显示，不随句子长短或窗口大小变化</span>
         </div>
         <div class="actions">
           <button type="button" class="btn-ghost" @click="resetLyricWindowSize">恢复歌词窗口默认大小</button>
