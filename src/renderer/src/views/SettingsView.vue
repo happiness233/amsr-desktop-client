@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { ShortcutFailure, ShortcutsConfig } from '../../../shared/types'
 import { useSession } from '../composables/useSession'
 import { isNetworkError } from '../utils/network'
@@ -17,7 +17,47 @@ const name = ref('')
 const password = ref('')
 const submitting = ref(false)
 const notice = ref<{ type: 'ok' | 'err'; text: string } | null>(null)
+/** 账号状态卡内的校验/登录成功提示，替代原先显示在登录表单下方的大绿条 */
+const statusNotice = ref<{ type: 'ok' | 'err'; text: string } | null>(null)
 const extraNotice = ref<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+/** 左侧快捷跳转目录 */
+const settingsEl = ref<HTMLElement | null>(null)
+const navItems = [
+  { id: 'sec-status', label: '账号状态' },
+  { id: 'sec-account', label: '服务器与登录' },
+  { id: 'sec-proxy', label: '网络代理' },
+  { id: 'sec-lyric', label: '歌词外观' },
+  { id: 'sec-window', label: '窗口与托盘' },
+  { id: 'sec-perf', label: '性能' },
+  { id: 'sec-shortcuts', label: '全局快捷键' },
+  { id: 'sec-blacklist', label: '黑名单' },
+  { id: 'sec-backup', label: '备份与恢复' }
+]
+const activeNav = ref(navItems[0].id)
+let scrollTick = 0
+
+function jumpTo(id: string): void {
+  activeNav.value = id
+  document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+function onSettingsScroll(): void {
+  if (scrollTick) return
+  scrollTick = requestAnimationFrame(() => {
+    scrollTick = 0
+    const root = settingsEl.value
+    if (!root) return
+    let current = navItems[0].id
+    for (const item of navItems) {
+      const el = document.getElementById(item.id)
+      if (el && el.getBoundingClientRect().top - root.getBoundingClientRect().top <= 90) {
+        current = item.id
+      }
+    }
+    activeNav.value = current
+  })
+}
 
 const blackWorksText = ref('')
 const blackTagsText = ref('')
@@ -325,9 +365,15 @@ async function testProxyMode(mode: 'direct' | 'system' | 'manual'): Promise<void
 }
 
 onMounted(async () => {
+  settingsEl.value?.addEventListener('scroll', onSettingsScroll, { passive: true })
   await loadSettings()
   host.value = state.host
   await loadExtraSettings()
+})
+
+onBeforeUnmount(() => {
+  settingsEl.value?.removeEventListener('scroll', onSettingsScroll)
+  if (scrollTick) cancelAnimationFrame(scrollTick)
 })
 
 function linesToArr(text: string): string[] {
@@ -495,7 +541,8 @@ async function handleLogin(): Promise<void> {
       }
     }
     if (result.ok) {
-      notice.value = { type: 'ok', text: result.message }
+      notice.value = null
+      statusNotice.value = { type: 'ok', text: '登录有效' }
       password.value = ''
       await refreshSession()
     } else {
@@ -509,9 +556,9 @@ async function handleLogin(): Promise<void> {
 }
 
 async function handleCheck(): Promise<void> {
-  notice.value = null
+  statusNotice.value = null
   await refreshSession()
-  notice.value = state.loggedIn
+  statusNotice.value = state.loggedIn
     ? { type: 'ok', text: '登录有效' }
     : { type: 'err', text: state.message || '未登录' }
 }
@@ -519,305 +566,293 @@ async function handleCheck(): Promise<void> {
 async function handleClearToken(): Promise<void> {
   if (!window.confirm('确定清除本机保存的 Token 吗？清除后需要重新登录。')) return
   notice.value = null
+  statusNotice.value = null
   await window.api.settings.save({ token: '' })
   await refreshSession()
-  notice.value = { type: 'ok', text: '已清除本机保存的 Token' }
+  statusNotice.value = { type: 'ok', text: '已清除本机保存的 Token' }
 }
 </script>
 
 <template>
-  <div class="settings">
-    <div class="inner">
-      <div class="page-head">
-        <h1>设置</h1>
-        <p>账号、窗口与托盘、全局快捷键和黑名单。地址与 Token 只保存在本机，不会上传。</p>
-      </div>
+  <div ref="settingsEl" class="settings">
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="设置快捷跳转">
+        <div class="nav-title">快速跳转</div>
+        <button
+          v-for="item in navItems"
+          :key="item.id"
+          type="button"
+          class="nav-item"
+          :class="{ active: activeNav === item.id }"
+          @click="jumpTo(item.id)"
+        >
+          {{ item.label }}
+        </button>
+      </nav>
 
-      <div v-if="extraNotice" class="notice extra-notice" :class="extraNotice.type">
-        {{ extraNotice.text }}
-      </div>
+      <div class="content">
+        <div class="page-head">
+          <h1>设置</h1>
+          <p>账号、窗口与托盘、全局快捷键和黑名单。地址与 Token 只保存在本机，不会上传。</p>
+        </div>
 
-      <!-- 账号状态 -->
-      <section class="card status-card">
-        <div class="status-row">
-          <span class="status-dot" :class="{ on: state.loggedIn }"></span>
-          <div class="status-txt">
-            <div class="st-title">{{ state.loggedIn ? '已登录' : '未登录' }}</div>
-            <div class="st-sub">
-              {{ state.host || '尚未配置服务器地址' }}
-              <template v-if="state.loggedIn && state.user?.email">
-                · {{ state.nonPrivate ? '邮箱已隐藏' : state.user.email }}
-              </template>
+        <div v-if="extraNotice" class="notice extra-notice" :class="extraNotice.type">
+          {{ extraNotice.text }}
+        </div>
+
+        <!-- 账号状态 -->
+        <section id="sec-status" class="card status-card">
+          <div class="status-row">
+            <span class="status-dot" :class="{ on: state.loggedIn }"></span>
+            <div class="status-txt">
+              <div class="st-title">
+                <span>{{ state.loggedIn ? '已登录' : '未登录' }}</span>
+                <span v-if="statusNotice" class="status-badge" :class="statusNotice.type">
+                  <span class="notice-ico" v-html="ICONS[statusNotice.type === 'ok' ? 'check' : 'alert']"></span>
+                  {{ statusNotice.text }}
+                </span>
+              </div>
+              <div class="st-sub">
+                {{ state.host || '尚未配置服务器地址' }}
+                <template v-if="state.loggedIn && state.user?.email">
+                  · {{ state.nonPrivate ? '邮箱已隐藏' : state.user.email }}
+                </template>
+              </div>
+            </div>
+            <div class="status-actions">
+              <button type="button" class="btn-ghost" @click="handleCheck">校验当前登录</button>
+              <button type="button" class="btn-danger" @click="handleClearToken">清除 Token</button>
             </div>
           </div>
-          <div class="status-actions">
-            <button type="button" class="btn-ghost" @click="handleCheck">校验当前登录</button>
-            <button type="button" class="btn-danger" @click="handleClearToken">清除 Token</button>
+        </section>
+
+        <!-- 登录表单 -->
+        <section id="sec-account" class="card">
+          <div class="card-title">服务器与账号</div>
+
+          <div class="host-mode-row">
+            <span class="lbl">域名模式</span>
+            <div class="host-mode-btns">
+              <button
+                type="button"
+                class="mode-btn"
+                :class="{ on: hostMode === 'single' }"
+                @click="setHostMode('single')"
+              >单域名</button>
+              <button
+                type="button"
+                class="mode-btn"
+                :class="{ on: hostMode === 'multi' }"
+                @click="setHostMode('multi')"
+              >多域名</button>
+            </div>
+            <span class="hint">多域名模式下登录会逐个验证候选地址，自动使用可用的那个</span>
           </div>
-        </div>
-      </section>
 
-      <!-- 网络代理 -->
-      <section class="card">
-        <div class="card-title">网络代理</div>
-        <p class="desc">
-          原网站服务端在部分网络环境下需要代理才能访问，这是网站的要求，并非软件本身需要。
-          默认“自动”会先直连，失败后再走系统代理。
-        </p>
-        <div class="proxy-modes">
-          <button
-            v-for="m in [
-              { key: 'auto', label: '自动（直连→系统代理）' },
-              { key: 'direct', label: '始终直连' },
-              { key: 'system', label: '系统代理（自动获取）' },
-              { key: 'manual', label: '手动指定' }
-            ]"
-            :key="m.key"
-            type="button"
-            class="proxy-mode"
-            :class="{ active: proxyMode === m.key }"
-            @click="proxyMode = m.key as typeof proxyMode"
-          >
-            {{ m.label }}
-          </button>
-        </div>
-        <div v-if="proxyMode === 'manual'" class="cfg-row">
-          <span class="k">{{ proxyUseFullUrl ? '完整地址' : '代理端口' }}</span>
-          <div v-if="!proxyUseFullUrl" class="proxy-port-wrap">
-            <span class="proxy-prefix">http://127.0.0.1:</span>
-            <input
-              v-model="proxyPort"
-              class="input proxy-port-input"
-              type="text"
-              inputmode="numeric"
-              maxlength="5"
-              placeholder="7890"
-              spellcheck="false"
-            />
-          </div>
-          <input
-            v-else
-            v-model="proxyUrl"
-            class="input"
-            type="text"
-            placeholder="http://127.0.0.1:7890 或 socks5://host:port"
-            spellcheck="false"
-          />
-          <button type="button" class="proxy-toggle" @click="toggleProxyInputMode">
-            {{ proxyUseFullUrl ? '固定为本机' : '取消固定' }}
-          </button>
-        </div>
-        <div class="actions">
-          <button type="button" class="btn-primary" :disabled="proxyBusy" @click="saveProxy">
-            {{ proxyBusy ? '处理中…' : '保存代理设置' }}
-          </button>
-          <button type="button" class="btn-ghost" :disabled="proxyBusy" @click="testProxyMode('direct')">
-            测试直连
-          </button>
-          <button type="button" class="btn-ghost" :disabled="proxyBusy" @click="testProxyMode('system')">
-            测试系统代理
-          </button>
-          <button
-            v-if="proxyMode === 'manual'"
-            type="button"
-            class="btn-ghost"
-            :disabled="proxyBusy"
-            @click="testProxyMode('manual')"
-          >
-            测试手动代理
-          </button>
-        </div>
-        <div v-if="proxyNotice" class="notice" :class="proxyNotice.type">{{ proxyNotice.text }}</div>
-      </section>
-
-      <!-- 歌词外观 -->
-      <section class="card">
-        <div class="card-title">歌词外观</div>
-        <p class="desc">自定义歌词颜色与字号，应用内歌词与桌面歌词同步生效；字号严格固定，不随句子长短或窗口大小变化，长句自动折行。窗口可拖右下角调整大小。</p>
-        <div class="lyric-colors">
-          <label class="lyric-color-item">
-            <input v-model="lyricColor" type="color" class="color-input" @change="saveLyricStyle" />
-            <span>当前行</span>
-            <code>{{ lyricColor }}</code>
-          </label>
-          <label class="lyric-color-item">
-            <input v-model="lyricNextColor" type="color" class="color-input" @change="saveLyricStyle" />
-            <span>下一行</span>
-            <code>{{ lyricNextColor }}</code>
-          </label>
-        </div>
-        <div class="lyric-presets">
-          <button
-            v-for="p in lyricPresets"
-            :key="p.label"
-            type="button"
-            class="lyric-preset"
-            :title="p.label"
-            @click="applyLyricPreset(p)"
-          >
-            <span class="preset-dot" :style="{ background: p.color }"></span>
-            {{ p.label }}
-          </button>
-        </div>
-        <div class="lyric-opacity">
-          <span class="lbl">背景透明度</span>
-          <input
-            v-model.number="lyricBgOpacity"
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            class="opacity-range"
-            @change="saveLyricStyle"
-          />
-          <span class="opacity-val">{{ lyricBgOpacity }}%</span>
-          <span class="hint">0 全透明，100 完全不透明</span>
-        </div>
-        <div class="lyric-opacity">
-          <span class="lbl">歌词字号</span>
-          <input
-            v-model.number="lyricFontSize"
-            type="range"
-            min="12"
-            max="48"
-            step="1"
-            class="opacity-range"
-            @change="saveLyricStyle"
-          />
-          <span class="opacity-val">{{ lyricFontSize }}px</span>
-          <span class="hint">严格按此字号显示，不随句子长短或窗口大小变化</span>
-        </div>
-        <div class="actions">
-          <button type="button" class="btn-ghost" @click="resetLyricWindowSize">恢复歌词窗口默认大小</button>
-        </div>
-        <div v-if="lyricNotice" class="notice" :class="lyricNotice.type">{{ lyricNotice.text }}</div>
-      </section>
-
-      <!-- 登录表单 -->
-      <section class="card">
-        <div class="card-title">服务器与账号</div>
-
-        <div class="host-mode-row">
-          <span class="lbl">域名模式</span>
-          <div class="host-mode-btns">
-            <button
-              type="button"
-              class="mode-btn"
-              :class="{ on: hostMode === 'single' }"
-              @click="setHostMode('single')"
-            >单域名</button>
-            <button
-              type="button"
-              class="mode-btn"
-              :class="{ on: hostMode === 'multi' }"
-              @click="setHostMode('multi')"
-            >多域名</button>
-          </div>
-          <span class="hint">多域名模式下登录会逐个验证候选地址，自动使用可用的那个</span>
-        </div>
-
-        <div class="form">
-          <label v-if="hostMode === 'single'" class="field">
-            <span class="lbl">服务器 API 地址</span>
-            <input
-              v-model="host"
-              class="input"
-              type="url"
-              placeholder="https://api.asmr-300.com"
-              spellcheck="false"
-              autocomplete="off"
-            />
-          </label>
-          <label v-else class="field">
-            <span class="lbl">服务器 API 地址（每行一个，登录时逐个验证）</span>
-            <textarea
-              v-model="hostListText"
-              class="input textarea"
-              rows="4"
-              spellcheck="false"
-              placeholder="https://api.asmr-300.com&#10;https://api.asmr.one"
-            ></textarea>
-          </label>
-
-          <div class="row2">
-            <label class="field">
-              <span class="lbl">用户名 / 邮箱</span>
+          <div class="form">
+            <label v-if="hostMode === 'single'" class="field">
+              <span class="lbl">服务器 API 地址</span>
               <input
-                v-model="name"
+                v-model="host"
                 class="input"
-                type="text"
-                placeholder="name 或 email"
+                type="url"
+                placeholder="https://api.asmr-300.com"
                 spellcheck="false"
                 autocomplete="off"
               />
             </label>
-            <label class="field">
-              <span class="lbl">密码</span>
-              <input
-                v-model="password"
-                class="input"
-                type="password"
-                placeholder="password"
-                autocomplete="off"
-                @keyup.enter="handleLogin"
-              />
+            <label v-else class="field">
+              <span class="lbl">服务器 API 地址（每行一个，登录时逐个验证）</span>
+              <textarea
+                v-model="hostListText"
+                class="input textarea"
+                rows="4"
+                spellcheck="false"
+                placeholder="https://api.asmr-300.com&#10;https://api.asmr.one"
+              ></textarea>
             </label>
-          </div>
 
-          <div class="actions">
-            <button type="button" class="btn-primary" :disabled="submitting" @click="handleLogin">
-              {{ submitting ? '登录中…' : '登录并获取 Token' }}
-            </button>
-            <span class="hint">请求会自动跟随系统代理（需先在代理软件中开启）</span>
-          </div>
-        </div>
+            <div class="row2">
+              <label class="field">
+                <span class="lbl">用户名 / 邮箱</span>
+                <input
+                  v-model="name"
+                  class="input"
+                  type="text"
+                  placeholder="name 或 email"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+              </label>
+              <label class="field">
+                <span class="lbl">密码</span>
+                <input
+                  v-model="password"
+                  class="input"
+                  type="password"
+                  placeholder="password"
+                  autocomplete="off"
+                  @keyup.enter="handleLogin"
+                />
+              </label>
+            </div>
 
-        <div v-if="notice" class="notice" :class="notice.type">
-          <span class="notice-ico" v-html="ICONS[notice.type === 'ok' ? 'check' : 'alert']"></span>
-          {{ notice.text }}
-        </div>
-        <NetworkErrorHint v-if="notice?.type === 'err' && isNetworkError(notice.text)" class="login-net-hint" />
-      </section>
-
-      <!-- 性能 -->
-      <section class="card">
-        <div class="card-title">性能</div>
-        <div class="switch-row">
-          <div class="switch-txt">
-            <div class="sw-title">启用 GPU 硬件加速</div>
-            <div class="sw-sub">
-              开启后滑动和动画更流畅；若显卡驱动异常导致闪退，可关闭并重启，重启后生效。
+            <div class="actions">
+              <button type="button" class="btn-primary" :disabled="submitting" @click="handleLogin">
+                {{ submitting ? '登录中…' : '登录并获取 Token' }}
+              </button>
+              <span class="hint">请求会自动跟随系统代理（需先在代理软件中开启）</span>
             </div>
           </div>
-          <button
-            type="button"
-            class="switch"
-            :class="{ on: gpuAcceleration }"
-            role="switch"
-            :aria-checked="gpuAcceleration"
-            :title="gpuAcceleration ? '当前：已启用（重启后生效）' : '当前：已关闭（重启后生效）'"
-            @click="toggleGpuAcceleration"
-          >
-            <span class="knob"></span>
-          </button>
-        </div>
-      </section>
 
-      <!-- 备份 -->
-      <section class="card">
-        <div class="card-title">备份与恢复</div>
-        <p class="desc">
-          导出配置、界面状态、播放历史、收藏评分与备注为 JSON 文件；播放列表本身保存在网站，备份中只记录快照。
-        </p>
-        <div class="actions">
-          <button type="button" class="btn-primary" @click="exportBackup">导出备份</button>
-          <button type="button" class="btn-ghost" @click="importBackup">导入备份</button>
-          <span class="hint">备份文件包含登录 Token，请妥善保管</span>
-        </div>
-      </section>
+          <div v-if="notice" class="notice" :class="notice.type">
+            <span class="notice-ico" v-html="ICONS[notice.type === 'ok' ? 'check' : 'alert']"></span>
+            {{ notice.text }}
+          </div>
+          <NetworkErrorHint v-if="notice?.type === 'err' && isNetworkError(notice.text)" class="login-net-hint" />
+        </section>
+
+        <!-- 网络代理 -->
+        <section id="sec-proxy" class="card">
+          <div class="card-title">网络代理</div>
+          <p class="desc">
+            原网站服务端在部分网络环境下需要代理才能访问，这是网站的要求，并非软件本身需要。默认「自动」会先直连，失败后再走系统代理。
+          </p>
+          <div class="proxy-modes">
+            <button
+              v-for="m in [
+                { key: 'auto', label: '自动（直连→系统代理）' },
+                { key: 'direct', label: '始终直连' },
+                { key: 'system', label: '系统代理（自动获取）' },
+                { key: 'manual', label: '手动指定' }
+              ]"
+              :key="m.key"
+              type="button"
+              class="proxy-mode"
+              :class="{ active: proxyMode === m.key }"
+              @click="proxyMode = m.key as typeof proxyMode"
+            >
+              <span class="radio-dot"></span>{{ m.label }}
+            </button>
+          </div>
+          <div v-if="proxyMode === 'manual'" class="cfg-row">
+            <span class="k">{{ proxyUseFullUrl ? '完整地址' : '代理端口' }}</span>
+            <div v-if="!proxyUseFullUrl" class="proxy-port-wrap">
+              <span class="proxy-prefix">http://127.0.0.1:</span>
+              <input
+                v-model="proxyPort"
+                class="input proxy-port-input"
+                type="text"
+                inputmode="numeric"
+                maxlength="5"
+                placeholder="7890"
+                spellcheck="false"
+              />
+            </div>
+            <input
+              v-else
+              v-model="proxyUrl"
+              class="input"
+              type="text"
+              placeholder="http://127.0.0.1:7890 或 socks5://host:port"
+              spellcheck="false"
+            />
+            <button type="button" class="proxy-toggle" @click="toggleProxyInputMode">
+              {{ proxyUseFullUrl ? '固定为本机' : '取消固定' }}
+            </button>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn-primary" :disabled="proxyBusy" @click="saveProxy">
+              {{ proxyBusy ? '处理中…' : '保存代理设置' }}
+            </button>
+            <button type="button" class="btn-ghost" :disabled="proxyBusy" @click="testProxyMode('direct')">
+              测试直连
+            </button>
+            <button type="button" class="btn-ghost" :disabled="proxyBusy" @click="testProxyMode('system')">
+              测试系统代理
+            </button>
+            <button
+              v-if="proxyMode === 'manual'"
+              type="button"
+              class="btn-ghost"
+              :disabled="proxyBusy"
+              @click="testProxyMode('manual')"
+            >
+              测试手动代理
+            </button>
+          </div>
+          <div v-if="proxyNotice" class="notice" :class="proxyNotice.type">{{ proxyNotice.text }}</div>
+        </section>
+
+        <!-- 歌词外观 -->
+        <section id="sec-lyric" class="card">
+          <div class="card-title">歌词外观</div>
+          <p class="desc">
+            自定义歌词颜色与字号，应用内歌词与桌面歌词同步生效；字号严格固定，不随句子长短或窗口大小变化，长句自动折行。窗口可拖右下角调整大小。
+          </p>
+          <div class="lyric-colors">
+            <label class="lyric-color-item">
+              <input v-model="lyricColor" type="color" class="color-input" @change="saveLyricStyle" />
+              <span>当前行</span>
+              <code>{{ lyricColor }}</code>
+            </label>
+            <label class="lyric-color-item">
+              <input v-model="lyricNextColor" type="color" class="color-input" @change="saveLyricStyle" />
+              <span>下一行</span>
+              <code>{{ lyricNextColor }}</code>
+            </label>
+          </div>
+          <div class="lyric-presets">
+            <button
+              v-for="p in lyricPresets"
+              :key="p.label"
+              type="button"
+              class="lyric-preset"
+              :title="p.label"
+              @click="applyLyricPreset(p)"
+            >
+              <span class="preset-dot" :style="{ background: p.color }"></span>
+              {{ p.label }}
+            </button>
+          </div>
+          <div class="lyric-sliders">
+            <div class="lyric-opacity">
+              <span class="lbl">背景透明度</span>
+              <input
+                v-model.number="lyricBgOpacity"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                class="opacity-range"
+                @change="saveLyricStyle"
+              />
+              <span class="opacity-val">{{ lyricBgOpacity }}%</span>
+              <span class="hint">0 全透明，100 完全不透明</span>
+            </div>
+            <div class="lyric-opacity">
+              <span class="lbl">歌词字号</span>
+              <input
+                v-model.number="lyricFontSize"
+                type="range"
+                min="12"
+                max="48"
+                step="1"
+                class="opacity-range"
+                @change="saveLyricStyle"
+              />
+              <span class="opacity-val">{{ lyricFontSize }}px</span>
+              <span class="hint">严格按此字号显示，不随句子长短或窗口大小变化</span>
+            </div>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn-ghost" @click="resetLyricWindowSize">恢复歌词窗口默认大小</button>
+          </div>
+          <div v-if="lyricNotice" class="notice" :class="lyricNotice.type">{{ lyricNotice.text }}</div>
+        </section>
 
       <!-- 窗口与托盘 -->
-      <section class="card">
+      <section id="sec-window" class="card">
         <div class="card-title">窗口与托盘</div>
         <div class="switch-row">
           <div class="switch-txt">
@@ -840,8 +875,32 @@ async function handleClearToken(): Promise<void> {
         </div>
       </section>
 
+      <!-- 性能 -->
+      <section id="sec-perf" class="card">
+        <div class="card-title">性能</div>
+        <div class="switch-row">
+          <div class="switch-txt">
+            <div class="sw-title">启用 GPU 硬件加速</div>
+            <div class="sw-sub">
+              开启后滑动和动画更流畅；若显卡驱动异常导致闪退，可关闭并重启，重启后生效。
+            </div>
+          </div>
+          <button
+            type="button"
+            class="switch"
+            :class="{ on: gpuAcceleration }"
+            role="switch"
+            :aria-checked="gpuAcceleration"
+            :title="gpuAcceleration ? '当前：已启用（重启后生效）' : '当前：已关闭（重启后生效）'"
+            @click="toggleGpuAcceleration"
+          >
+            <span class="knob"></span>
+          </button>
+        </div>
+      </section>
+
       <!-- 全局快捷键 -->
-      <section class="card">
+      <section id="sec-shortcuts" class="card">
         <div class="card-title">全局快捷键</div>
         <div class="form">
           <div v-for="f in shortcutFields" :key="f.key" class="shortcut-row">
@@ -892,7 +951,7 @@ async function handleClearToken(): Promise<void> {
       </section>
 
       <!-- 黑名单 -->
-      <section class="card">
+      <section id="sec-blacklist" class="card">
         <div class="card-title">黑名单</div>
         <div class="form">
           <div class="row2">
@@ -923,6 +982,20 @@ async function handleClearToken(): Promise<void> {
           <span class="hint">命中黑名单的作品会在全部 / 搜索 / 收藏 / 播放列表结果中被过滤</span>
         </div>
       </section>
+
+      <!-- 备份 -->
+      <section id="sec-backup" class="card">
+        <div class="card-title">备份与恢复</div>
+        <p class="desc">
+          导出配置、界面状态、播放历史、收藏评分与备注为 JSON 文件；播放列表本身保存在网站，备份中只记录快照。
+        </p>
+        <div class="actions">
+          <button type="button" class="btn-primary" @click="exportBackup">导出备份</button>
+          <button type="button" class="btn-ghost" @click="importBackup">导入备份</button>
+          <span class="hint">备份文件包含登录 Token，请妥善保管</span>
+        </div>
+      </section>
+      </div>
     </div>
   </div>
 </template>
@@ -932,40 +1005,103 @@ async function handleClearToken(): Promise<void> {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 28px 28px 24px;
+  padding: 24px 24px 40px;
 }
-.inner {
-  max-width: 720px;
+.settings-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  max-width: 920px;
   margin: 0 auto;
+}
+.settings-nav {
+  flex: 0 0 132px;
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+}
+.nav-title {
+  font-size: 11px;
+  color: var(--text-3);
+  letter-spacing: 0.4px;
+  padding: 0 10px 8px;
+}
+.nav-item {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+.nav-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-2);
+}
+.nav-item.active {
+  background: rgba(138, 180, 255, 0.14);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.content {
+  flex: 1;
+  min-width: 0;
+  max-width: 720px;
 }
 .page-head h1 {
   margin: 0;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 650;
   letter-spacing: 0.3px;
 }
 .page-head p {
   margin: 7px 0 0;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-3);
   line-height: 1.7;
 }
 .card {
-  margin-top: 18px;
-  padding: 20px 22px;
+  margin-top: 16px;
+  padding: 18px 20px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--stroke);
   background: rgba(18, 22, 32, 0.72);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  scroll-margin-top: 12px;
 }
 .card-title {
-  font-size: 13px;
-  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--text);
-  margin-bottom: 16px;
+  margin-bottom: 14px;
+}
+.card-title::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--accent);
+  flex: 0 0 3px;
+}
+.desc {
+  margin: -2px 0 14px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--text-3);
 }
 .status-card {
-  margin-top: 20px;
+  margin-top: 18px;
 }
 .status-row {
   display: flex;
@@ -988,9 +1124,34 @@ async function handleClearToken(): Promise<void> {
   flex: 1;
 }
 .st-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text);
+}
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+.status-badge.ok {
+  color: var(--ok);
+  background: rgba(110, 231, 183, 0.09);
+  border: 1px solid rgba(110, 231, 183, 0.24);
+}
+.status-badge.err {
+  color: #ff9ea2;
+  background: rgba(255, 120, 130, 0.08);
+  border: 1px solid rgba(255, 120, 130, 0.24);
 }
 .st-sub {
   margin-top: 3px;
@@ -1092,16 +1253,16 @@ async function handleClearToken(): Promise<void> {
   border-color: rgba(138, 180, 255, 0.45);
 }
 .lyric-colors {
-  display: flex;
-  gap: 14px;
-  flex-wrap: wrap;
-  margin-top: 12px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 4px;
 }
 .lyric-color-item {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 7px 12px;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.03);
@@ -1110,23 +1271,24 @@ async function handleClearToken(): Promise<void> {
   cursor: pointer;
 }
 .lyric-color-item code {
+  margin-left: auto;
   font-size: 11px;
   color: var(--text-3);
 }
 .color-input {
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   cursor: pointer;
 }
 .lyric-presets {
   display: flex;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
-  margin-top: 12px;
+  margin-top: 10px;
 }
 .lyric-preset {
   display: inline-flex;
@@ -1152,33 +1314,38 @@ async function handleClearToken(): Promise<void> {
   border-radius: 50%;
   box-shadow: 0 0 8px currentColor;
 }
-.lyric-opacity {
+.lyric-sliders {
+  margin-top: 14px;
   display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lyric-opacity {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) 46px;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 12px;
 }
 .lyric-opacity .lbl {
+  margin: 0;
   font-size: 12px;
   color: var(--text-2);
 }
 .opacity-range {
-  flex: 1;
-  min-width: 120px;
-  max-width: 260px;
+  width: 100%;
   accent-color: var(--accent);
   cursor: pointer;
 }
 .opacity-val {
-  min-width: 34px;
   text-align: right;
   font-size: 11.5px;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
 .lyric-opacity .hint {
-  font-size: 11px;
+  grid-column: 2 / 4;
+  margin-top: -6px;
+  font-size: 10.5px;
   color: var(--text-3);
 }
 .proxy-port-wrap {
@@ -1188,7 +1355,7 @@ async function handleClearToken(): Promise<void> {
   min-width: 0;
 }
 .proxy-prefix {
-  height: 40px;
+  height: 38px;
   display: inline-flex;
   align-items: center;
   padding: 0 10px;
@@ -1206,22 +1373,45 @@ async function handleClearToken(): Promise<void> {
   flex: 1;
   min-width: 0;
 }
-.proxy-modes {
+.cfg-row {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.cfg-row > .k {
+  flex: 0 0 76px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.proxy-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
-  margin: 10px 0 12px;
+  margin-bottom: 14px;
 }
 .proxy-mode {
-  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
   padding: 0 12px;
   border-radius: 9px;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.03);
   color: var(--text-2);
-  font-size: 11.5px;
+  font-size: 12px;
+  text-align: left;
   cursor: pointer;
   transition: all 0.15s;
+}
+.radio-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  flex: 0 0 12px;
+  position: relative;
 }
 .proxy-mode:hover {
   border-color: rgba(138, 180, 255, 0.4);
@@ -1229,24 +1419,34 @@ async function handleClearToken(): Promise<void> {
 }
 .proxy-mode.active {
   border-color: rgba(138, 180, 255, 0.6);
-  background: rgba(138, 180, 255, 0.16);
+  background: rgba(138, 180, 255, 0.14);
   color: var(--accent-strong);
+}
+.proxy-mode.active .radio-dot {
+  border-color: var(--accent);
+}
+.proxy-mode.active .radio-dot::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 .actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   margin-top: 4px;
   flex-wrap: wrap;
 }
 .btn-primary {
-  height: 36px;
-  padding: 0 18px;
+  height: 34px;
+  padding: 0 16px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 9px;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s, transform 0.15s;
@@ -1263,12 +1463,12 @@ async function handleClearToken(): Promise<void> {
 }
 .btn-ghost,
 .btn-danger {
-  height: 32px;
+  height: 34px;
   padding: 0 12px;
   border-radius: 9px;
   font-size: 12px;
   cursor: pointer;
-  background: transparent;
+  background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.1);
   color: var(--text-2);
   transition: all 0.15s;
