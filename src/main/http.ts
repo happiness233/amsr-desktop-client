@@ -14,6 +14,8 @@ import { readConfig, saveConfig } from './config'
 const DIRECT_PARTITION = 'persist:happiear-direct'
 const SYSTEM_PARTITION = 'persist:happiear-system'
 const MANUAL_PARTITION = 'persist:happiear-manual'
+// electron-updater 内部使用独立会话（net.request），必须与应用的代理策略同步
+const UPDATER_PARTITION = 'electron-updater'
 
 let ready = false
 let configuredProxy = ''
@@ -63,11 +65,33 @@ export async function applyManualProxy(): Promise<void> {
   })
 }
 
+async function applyProxyToSession(target: Session, mode: string, url: string): Promise<void> {
+  if (mode === 'manual') {
+    if (url) {
+      await target.setProxy({
+        mode: 'fixed_servers',
+        proxyRules: proxyRulesFromUrl(url),
+        proxyBypassRules: 'localhost,127.0.0.1,::1'
+      })
+      return
+    }
+    await target.setProxy({ mode: 'direct' })
+    return
+  }
+  if (mode === 'direct') {
+    await target.setProxy({ mode: 'direct' })
+    return
+  }
+  // system 与 auto 都走系统代理
+  await target.setProxy({ mode: 'system' })
+}
+
 /**
- * 让渲染进程的 <video>/<audio> 媒体请求也遵循代理。
+ * 让渲染进程的 <video>/<audio> 媒体请求、以及 electron-updater 的更新下载都遵循代理。
  *
- * apiFetch 用的是三个专用 partition，而媒体元素的 src 走的是 defaultSession，
- * 两者互相独立。若不在这里同步，就会出现「API 能拿到流地址、但音频一直卡在加载中」。
+ * apiFetch 用的是三个专用 partition，而媒体元素的 src 走 defaultSession，
+ * electron-updater 又用自己的 'electron-updater' 会话（net.request），三者互相独立。
+ * 若不在这里统一同步，就会出现「API 能拿到流地址，但音频或更新包一直卡在加载中」。
  * auto 模式无法在媒体元素上做请求级回退，统一用 system：系统未设代理时等价直连，
  * 系统设了代理时正好走代理。
  */
@@ -75,26 +99,9 @@ export async function applyDefaultSessionProxy(): Promise<void> {
   if (!app.isReady()) return
   const cfg = readConfig()
   const mode = cfg.proxyMode ?? 'auto'
-  const def = session.defaultSession
-  if (mode === 'manual') {
-    const url = cfg.proxyUrl.trim()
-    if (url) {
-      await def.setProxy({
-        mode: 'fixed_servers',
-        proxyRules: proxyRulesFromUrl(url),
-        proxyBypassRules: 'localhost,127.0.0.1,::1'
-      })
-      return
-    }
-    await def.setProxy({ mode: 'direct' })
-    return
-  }
-  if (mode === 'direct') {
-    await def.setProxy({ mode: 'direct' })
-    return
-  }
-  // system 与 auto 都走系统代理
-  await def.setProxy({ mode: 'system' })
+  const url = cfg.proxyUrl.trim()
+  await applyProxyToSession(session.defaultSession, mode, url)
+  await applyProxyToSession(session.fromPartition(UPDATER_PARTITION, { cache: false }), mode, url)
 }
 
 function chooseSession(mode: 'direct' | 'system' | 'manual'): Session {

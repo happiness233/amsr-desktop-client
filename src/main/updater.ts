@@ -20,6 +20,18 @@ const status: UpdaterStatus = {
 let getWindow: () => BrowserWindow | null = () => null
 /** 本次检查是否由用户手动触发：手动时忽略跳过标记，保证总能看到并更新 */
 let manualCheck = false
+/** 下载看门狗：长时间没有进度事件时结束卡死状态并给出可重试提示 */
+let lastProgressAt = 0
+let downloadWatchdog: NodeJS.Timeout | undefined
+let downloadStarted = false
+
+function stopDownloadWatchdog(): void {
+  if (downloadWatchdog) {
+    clearInterval(downloadWatchdog)
+    downloadWatchdog = undefined
+  }
+  downloadStarted = false
+}
 
 function pushStatus(): void {
   getWindow()?.webContents.send('updater:status', { ...status })
@@ -130,19 +142,23 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
     })
   })
   autoUpdater.on('download-progress', (p: { percent: number }) => {
-    setStatus({ downloading: true, progress: Math.round(p.percent) })
+    lastProgressAt = Date.now()
+    setStatus({ downloading: true, progress: Math.round(p.percent), error: '' })
   })
   autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
+    stopDownloadWatchdog()
     setStatus({
       downloading: false,
       downloaded: true,
       progress: 100,
       available: true,
       version: info.version,
-      releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : status.releaseNotes
+      releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : status.releaseNotes,
+      error: ''
     })
   })
   autoUpdater.on('error', (err: Error) => {
+    stopDownloadWatchdog()
     setStatus({
       checking: false,
       downloading: false,
@@ -199,14 +215,31 @@ export async function checkForUpdate(manual = false): Promise<UpdaterStatus> {
 
 /** 下载更新：检查发现新版本后由用户点击触发 */
 export function downloadUpdate(): UpdaterStatus {
-  if (!app.isPackaged || !status.available || status.downloaded || status.downloading) {
+  if (
+    !app.isPackaged ||
+    !status.available ||
+    status.downloaded ||
+    status.downloading ||
+    downloadStarted
+  ) {
     return { ...status }
   }
+  downloadStarted = true
+  lastProgressAt = Date.now()
   setStatus({ downloading: true, progress: 0, error: '' })
+  downloadWatchdog = setInterval(() => {
+    if (Date.now() - lastProgressAt < 25_000) return
+    stopDownloadWatchdog()
+    setStatus({
+      downloading: false,
+      error: '下载长时间无进度，请检查网络或代理节点后重试'
+    })
+  }, 5000)
   // 不 await 整个下载：进度由 download-progress 事件持续推送。
   // 若在这里 await，IPC 会挂起直到下载完成，首次点击时渲染进程拿不到 downloading 状态，
   // 下载条要等用户再点一次才出现。触发后立即返回当前状态，UI 立刻显示下载条。
   void autoUpdater.downloadUpdate().catch((e: unknown) => {
+    stopDownloadWatchdog()
     setStatus({
       downloading: false,
       error: e instanceof Error ? e.message : String(e)

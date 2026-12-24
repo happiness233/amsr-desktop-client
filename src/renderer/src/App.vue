@@ -520,6 +520,7 @@ interface UpdateDialogState {
   progress: number
   downloaded: boolean
   skipCount: number
+  error: string
 }
 const updateDialog = reactive<UpdateDialogState>({
   open: false,
@@ -530,7 +531,8 @@ const updateDialog = reactive<UpdateDialogState>({
   downloading: false,
   progress: 0,
   downloaded: false,
-  skipCount: 0
+  skipCount: 0,
+  error: ''
 })
 let offUpdaterStatus: (() => void) | undefined
 
@@ -542,6 +544,8 @@ function applyUpdaterStatus(s: UpdaterStatus): void {
   updateDialog.downloading = s.downloading
   updateDialog.progress = s.progress
   updateDialog.downloaded = s.downloaded
+  // 下载失败或超时：显示错误并允许直接重试，不再停在“下载中 0%”
+  updateDialog.error = s.error || ''
 }
 
 async function openUpdateDialogFromStatus(): Promise<void> {
@@ -559,7 +563,8 @@ async function openUpdateDialogFromStatus(): Promise<void> {
       downloading: s.downloading,
       progress: s.progress,
       downloaded: s.downloaded,
-      skipCount
+      skipCount,
+      error: s.error || ''
     })
   } catch {
     // 忽略
@@ -568,12 +573,14 @@ async function openUpdateDialogFromStatus(): Promise<void> {
 
 async function startUpdateFromDialog(): Promise<void> {
   // 乐观更新：点一次就立刻显示下载条，不等下载进度事件或返回值
+  updateDialog.error = ''
   updateDialog.downloading = true
   updateDialog.progress = 0
   try {
     applyUpdaterStatus(await window.api.updater.download())
-  } catch {
-    // 忽略
+  } catch (e) {
+    updateDialog.downloading = false
+    updateDialog.error = e instanceof Error ? e.message : String(e)
   }
 }
 
@@ -810,6 +817,7 @@ onBeforeUnmount(() => {
       :progress="updateDialog.progress"
       :downloaded="updateDialog.downloaded"
       :skip-count="updateDialog.skipCount"
+      :error="updateDialog.error"
       @close="updateDialog.open = false"
       @update="startUpdateFromDialog"
       @skip="skipUpdateFromDialog"

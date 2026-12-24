@@ -14,12 +14,14 @@ const props = withDefaults(
     downloaded?: boolean
     /** 该版本已点过几次跳过：0 首次，1 表示再点一次就不再推送 */
     skipCount?: number
+    error?: string
   }>(),
   {
     downloading: false,
     progress: 0,
     downloaded: false,
-    skipCount: 0
+    skipCount: 0,
+    error: ''
   }
 )
 
@@ -70,6 +72,10 @@ function onMaskClick(): void {
           <span>下载中 {{ progress }}%</span>
         </div>
 
+        <div v-if="mode === 'available' && error && !downloading" class="update-error">
+          {{ error }}
+        </div>
+
         <div class="update-foot">
           <template v-if="mode === 'installed'">
             <button type="button" class="btn-primary" @click="emit('close')">知道了</button>
@@ -88,7 +94,7 @@ function onMaskClick(): void {
                 {{ skipCount >= 1 ? '确认跳过（不再提醒）' : '跳过更新' }}
               </button>
               <button type="button" class="btn-primary" :disabled="downloading" @click="emit('update')">
-                {{ downloading ? '下载中…' : '立即更新' }}
+                {{ downloading ? '下载中…' : error ? '重试更新' : '立即更新' }}
               </button>
             </div>
           </template>
@@ -217,6 +223,16 @@ function onMaskClick(): void {
   position: relative;
   font-size: 10.5px;
   color: var(--text-2);
+}
+.update-error {
+  margin: 0 24px 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 107, 107, 0.35);
+  background: rgba(255, 107, 107, 0.1);
+  color: #ff8b8b;
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 .update-foot {
   display: flex;
