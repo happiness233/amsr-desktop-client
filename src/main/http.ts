@@ -104,6 +104,24 @@ export async function applyDefaultSessionProxy(): Promise<void> {
   await applyProxyToSession(session.fromPartition(UPDATER_PARTITION, { cache: false }), mode, url)
 }
 
+/**
+ * 重建 electron-updater 会话的网络状态：关闭长时间运行残留的挂起连接、清缓存并重设代理。
+ * 程序长时间开着时，更新器的长连接可能已经僵死，仅重设代理无法恢复；
+ * 重建会话等价于「重开软件」对下载链路的效果，无需重启整个应用。
+ */
+export async function refreshUpdaterProxy(): Promise<void> {
+  if (!app.isReady()) return
+  const updaterSession = session.fromPartition(UPDATER_PARTITION, { cache: false })
+  try {
+    await updaterSession.closeAllConnections()
+    await updaterSession.clearCache()
+  } catch {
+    // 忽略清理失败，继续重设代理
+  }
+  const cfg = readConfig()
+  await applyProxyToSession(updaterSession, cfg.proxyMode ?? 'auto', cfg.proxyUrl.trim())
+}
+
 function chooseSession(mode: 'direct' | 'system' | 'manual'): Session {
   if (mode === 'system') return getSession(SYSTEM_PARTITION)
   if (mode === 'manual') return getSession(MANUAL_PARTITION)

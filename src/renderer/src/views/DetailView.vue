@@ -68,6 +68,10 @@ function isCurrentTrack(t: TrackItem): boolean {
 
 function onTrackClick(t: TrackItem, index: number): void {
   if (isCurrentTrack(t)) {
+    if (!player.state.playing) {
+      const saved = player.getSavedProgress(props.work.id, t.key)
+      if (saved > 1 && player.state.currentTime < 2) player.seek(saved)
+    }
     player.togglePlay()
     return
   }
@@ -79,6 +83,11 @@ function playAll(): void {
   const g = currentGroup.value
   if (!g || g.tracks.length === 0) return
   if (sameGroup.value && player.state.current) {
+    // 暂停在开头但历史有未听完进度时，先跳到上次位置再继续播放
+    if (!player.state.playing) {
+      const saved = player.getSavedProgress(props.work.id, player.state.current.key)
+      if (saved > 1 && player.state.currentTime < 2) player.seek(saved)
+    }
     player.togglePlay()
     return
   }

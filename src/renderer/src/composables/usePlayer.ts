@@ -846,12 +846,20 @@ export function retryLoad(): void {
   reloadCurrentMedia()
 }
 
+/** 读取某作品 / 音轨上次未听完的进度（秒） */
+export function getSavedProgress(workId: string, trackKey: string): number {
+  if (!workId || !trackKey) return 0
+  const item = loadProgressMap()[`${workId}::${trackKey}`]
+  return item && typeof item.position === 'number' ? item.position : 0
+}
+
 export function usePlayer() {
   return {
     state,
     playWork,
     playTrack,
     togglePlay,
+    getSavedProgress,
     next,
     prev,
     seek,
