@@ -13,6 +13,7 @@ const props = defineProps<{ work: WorkItem }>()
 const emit = defineEmits<{
   (e: 'back'): void
   (e: 'search', keyword: string): void
+  (e: 'open-playlist', playlist: PlaylistItem): void
 }>()
 
 const { state: session } = useSession()
@@ -245,6 +246,34 @@ const vaPlaylists = computed<PlaylistItem[]>(() => {
     return vas.some((va) => vaMatchesPlaylist(va, name, extra))
   })
 })
+
+/** 跳转目标：优先已包含本作品的声优歌单，否则取第一个匹配的歌单 */
+const vaPlaylistTarget = computed<PlaylistItem | null>(
+  () => vaPlaylists.value.find((p) => p.exist) ?? vaPlaylists.value[0] ?? null
+)
+
+/** 直接打开该声优的播放列表；没有匹配歌单时给出提示 */
+async function openVaPlaylist(): Promise<void> {
+  if (!vaPlaylistTarget.value) {
+    // 手动绑定或歌单刚创建后，先刷新一次再判断，避免读到旧数据
+    try {
+      await loadPlaylistStatus()
+      await loadAliases()
+    } catch {
+      // 忽略刷新失败，仍按当前结果给出提示
+    }
+  }
+  const target = vaPlaylistTarget.value
+  if (target) {
+    emit('open-playlist', target)
+    return
+  }
+  showToast(
+    props.work.vas.length
+      ? '暂无该作品声优的播放列表，可点声优后的「绑」手动绑定'
+      : '该作品没有声优信息'
+  )
+}
 
 /** 手动绑定弹窗：把某个声优绑定到指定歌单（写入独立映射文件） */
 const showBind = ref(false)
@@ -607,6 +636,21 @@ onMounted(() => {
             >
               <span class="btn-ico" v-html="ICONS.playlists"></span>
               加入播放列表
+            </button>
+            <button
+              v-if="!session.nonPrivate"
+              type="button"
+              class="btn-va-pl"
+              :class="{ none: !vaPlaylistTarget }"
+              :title="
+                vaPlaylistTarget
+                  ? `打开「${plTitle(vaPlaylistTarget)}」${vaPlaylists.length > 1 ? `（共 ${vaPlaylists.length} 个匹配歌单）` : ''}`
+                  : '暂无该作品声优的播放列表'
+              "
+              @click="openVaPlaylist"
+            >
+              <span class="btn-ico" v-html="ICONS.arrowRight"></span>
+              声优歌单
             </button>
             <button
               v-if="work.rj && !session.nonPrivate"
@@ -1229,6 +1273,34 @@ onMounted(() => {
 .btn-fav:disabled {
   opacity: 0.55;
   cursor: default;
+}
+.btn-va-pl {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(110, 231, 183, 0.38);
+  background: rgba(110, 231, 183, 0.1);
+  color: var(--ok);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.btn-va-pl:hover {
+  background: rgba(110, 231, 183, 0.18);
+  border-color: rgba(110, 231, 183, 0.6);
+}
+.btn-va-pl.none {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-3);
+}
+.btn-va-pl.none:hover {
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 .btn-dlsite,
 .btn-origin {
