@@ -326,6 +326,8 @@ export interface DesktopLyricPayload {
 export interface LyricWindowState {
   visible: boolean
   locked: boolean
+  /** 当前用于解锁 / 开关桌面歌词的全局快捷键（随设置实时变化） */
+  unlockShortcut?: string
 }
 
 /** 本地字幕扫描结果条目（一个作品对应一个 zip 或子文件夹） */

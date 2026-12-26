@@ -63,6 +63,7 @@ import {
   hideLyricWindow,
   initLyricStyle,
   pushLyricPayload,
+  refreshLyricState,
   resizeLyricWindow,
   setLyricLocked,
   setLyricStyle,
@@ -77,6 +78,10 @@ export function registerIpc(): void {
   ipcMain.handle('settings:save', async (_event, patch: Partial<AppConfig>) => {
     const before = readConfig()
     const next = saveConfig(patch ?? {})
+    // 桌面歌词解锁快捷键变化时，通知歌词窗口更新锁定提示
+    if (patch?.shortcuts && next.shortcuts.toggleLyric !== before.shortcuts.toggleLyric) {
+      refreshLyricState()
+    }
     // 代理地址 / 模式变更时立即应用到专用会话，并同步媒体用的默认会话
     if (patch && (patch.proxyUrl !== undefined || patch.proxyMode !== undefined)) {
       await applyManualProxy()

@@ -243,11 +243,18 @@ let stuckArmedAt = 0
 let fadeTimer: ReturnType<typeof setInterval> | null = null
 let sleepTimer: ReturnType<typeof setInterval> | null = null
 
-// Web Audio 增益：原生音量上限是 1.0，超过 100% 需要 GainNode 放大。
+// Web Audio 增益：原生 audio.volume 上限为 1.0，超过 100% 用 GainNode 放大，
+// 再串一级 DynamicsCompressorNode 压住峰值，避免放大后削波失真。
 // 只在首次把音量调到 >1 时懒建立音频图，避免影响正常的原生播放路径。
 let audioCtx: AudioContext | null = null
 let gainNode: GainNode | null = null
+let compressorNode: DynamicsCompressorNode | null = null
 let sourceNode: MediaElementAudioSourceNode | null = null
+
+/** 把界面音量（0~2）映射成实际增益：100% 以内线性，超过 100% 加快放大（200% ≈ 4 倍 / +12dB） */
+function volumeToGain(v: number): number {
+  return v <= 1 ? v : 1 + (v - 1) * 3
+}
 
 /** 懒建立音频增益图；失败时返回 false，音量将回退到原生上限 1.0 */
 function ensureGainGraph(el: HTMLVideoElement): boolean {
@@ -260,19 +267,28 @@ function ensureGainGraph(el: HTMLVideoElement): boolean {
     const ctx = new Ctx()
     const source = ctx.createMediaElementSource(el)
     const gain = ctx.createGain()
-    // 生效音量 = state.volume（0~2），静音与淡入淡出统一写到 gain
-    gain.gain.value = state.muted ? 0 : Math.min(MAX_VOLUME, Math.max(0, state.volume))
+    const compressor = ctx.createDynamicsCompressor()
+    // 只在超过 100% 时介入压限；提升增益时压住瞬态峰值，响度更高且不易破音
+    compressor.threshold.value = 0
+    compressor.knee.value = 12
+    compressor.ratio.value = 10
+    compressor.attack.value = 0.003
+    compressor.release.value = 0.25
+    gain.gain.value = state.muted ? 0 : volumeToGain(effectiveVolume())
     source.connect(gain)
-    gain.connect(ctx.destination)
+    gain.connect(compressor)
+    compressor.connect(ctx.destination)
     audioCtx = ctx
     sourceNode = source
     gainNode = gain
+    compressorNode = compressor
     if (ctx.state === 'suspended') void ctx.resume()
     return true
   } catch {
     audioCtx = null
     sourceNode = null
     gainNode = null
+    compressorNode = null
     return false
   }
 }
@@ -283,11 +299,20 @@ function effectiveVolume(): number {
   return Math.min(MAX_VOLUME, Math.max(0, state.volume))
 }
 
+/** 最近一次写入的界面音量（0~2），供淡入淡出取起点，避免与增益倍率混淆 */
+let lastWriteVolume = Math.min(MAX_VOLUME, Math.max(0, state.volume))
+
 /** 统一把音量写入增益节点或原生元素；内部值可为 0~2 */
 function writeVolume(value: number, el: HTMLVideoElement): void {
   const v = Math.min(MAX_VOLUME, Math.max(0, value))
-  if (gainNode) {
-    gainNode.gain.value = v
+  lastWriteVolume = v
+  if (gainNode && audioCtx) {
+    const now = audioCtx.currentTime
+    // 用 setTargetAtTime 平滑过渡，避免突然跳变产生「啪」的爆音
+    gainNode.gain.setTargetAtTime(volumeToGain(v), now, 0.015)
+    if (compressorNode) {
+      compressorNode.threshold.setTargetAtTime(v > 1 ? -12 : 0, now, 0.02)
+    }
     // 走增益图时原生音量保持满格，避免二次衰减
     el.volume = 1
   } else {
@@ -333,7 +358,7 @@ function fadeTo(target: number, durationMs: number, onDone?: () => void): void {
     onDone?.()
     return
   }
-  const from = gainNode ? gainNode.gain.value : el.volume
+  const from = lastWriteVolume
   const start = Date.now()
   fadeTimer = setInterval(() => {
     const ratio = Math.min(1, (Date.now() - start) / durationMs)

@@ -10,6 +10,8 @@ const payload = ref<DesktopLyricPayload>({
   playing: false
 })
 const winState = ref<LyricWindowState>({ visible: true, locked: false })
+/** 解锁用的全局快捷键（桌面歌词开关），随设置变化实时更新 */
+const unlockShortcut = computed(() => winState.value.unlockShortcut || '')
 const style = ref<LyricStyle>({ color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58, fontSize: 21 })
 /** 歌词字号严格取样式设置，不随窗口高度或当前句子长短变化 */
 const fontSize = computed(() => style.value.fontSize ?? 21)
@@ -183,7 +185,9 @@ function stopResize(): void {
           <span v-html="ICONS.closeX"></span>
         </button>
       </div>
-      <div v-else class="ly-locked-hint">已锁定 · Ctrl+Alt+L 解锁</div>
+      <div v-else class="ly-locked-hint">
+        已锁定 · {{ unlockShortcut ? `${unlockShortcut} 解锁` : '未设置解锁快捷键' }}
+      </div>
       <!-- 右下角拖拽手柄：调整歌词框大小 -->
       <div
         v-if="!winState.locked"

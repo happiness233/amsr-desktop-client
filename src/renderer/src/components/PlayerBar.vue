@@ -458,7 +458,7 @@ onBeforeUnmount(() => {
         <div
           ref="volEl"
           class="vrail"
-          :title="`音量 ${volPercent}%（可拖拽超过 100% 放大到 200%）`"
+          :title="`音量 ${volPercent}%（超过 100% 使用增益放大并动态压限，最高 200%）`"
           @pointerdown="onVolDown"
           @pointermove="onVolMove"
           @pointerup="onVolUp"

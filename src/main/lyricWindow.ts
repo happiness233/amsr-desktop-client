@@ -24,14 +24,27 @@ export function setMainWindow(win: BrowserWindow): void {
   })
 }
 
+/** 状态快照附带当前解锁快捷键，避免提示里写死默认组合键 */
+function snapshotState(): LyricWindowState {
+  return {
+    ...lyricState,
+    unlockShortcut: readConfig().shortcuts.toggleLyric || ''
+  }
+}
+
 function broadcastState(): void {
-  const snapshot = { ...lyricState }
+  const snapshot = snapshotState()
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('lyric:state', snapshot)
   }
   if (lyricWindow && !lyricWindow.isDestroyed()) {
     lyricWindow.webContents.send('lyric:state', snapshot)
   }
+}
+
+/** 快捷键变更后立即同步到桌面歌词窗口 */
+export function refreshLyricState(): void {
+  broadcastState()
 }
 
 function applyLock(): void {
@@ -110,7 +123,7 @@ function createLyricWindow(): BrowserWindow {
 export function toggleLyricWindow(): LyricWindowState {
   if (lyricState.visible) {
     hideLyricWindow()
-    return { ...lyricState }
+    return snapshotState()
   }
 
   lyricState.visible = true
@@ -124,7 +137,7 @@ export function toggleLyricWindow(): LyricWindowState {
     applyLock()
     broadcastState()
   }
-  return { ...lyricState }
+  return snapshotState()
 }
 
 export function hideLyricWindow(): LyricWindowState {
@@ -135,19 +148,19 @@ export function hideLyricWindow(): LyricWindowState {
   lyricState.locked = false
   applyLock()
   broadcastState()
-  return { ...lyricState }
+  return snapshotState()
 }
 
 export function setLyricLocked(locked: boolean): LyricWindowState {
-  if (!lyricState.visible) return { ...lyricState }
+  if (!lyricState.visible) return snapshotState()
   lyricState.locked = !!locked
   applyLock()
   broadcastState()
-  return { ...lyricState }
+  return snapshotState()
 }
 
 export function getLyricWindowState(): LyricWindowState {
-  return { ...lyricState }
+  return snapshotState()
 }
 
 export function pushLyricPayload(payload: DesktopLyricPayload): void {

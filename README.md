@@ -37,7 +37,7 @@ HappiEar 是一个本地运行的桌面音频 / 视频播放客户端。它使�
 |---|---|
 | Windows 10 / 11（64 位） | 打开 [Releases 页面](https://github.com/happiness233/amsr-desktop-client/releases/latest)，下载最新的 `HappiEar-Setup-x.x.x.exe` 并双击安装 |
 
-- 当前版本：[v1.4.3 安装包](https://github.com/happiness233/amsr-desktop-client/releases/download/v1.4.3/HappiEar-Setup-1.4.3.exe)（约 110 MB）
+- 当前版本：[v1.4.4 安装包](https://github.com/happiness233/amsr-desktop-client/releases/download/v1.4.4/HappiEar-Setup-1.4.4.exe)（约 110 MB）
 - 安装时可选择安装目录；如需卸载，在「设置 → 应用」中卸载即可。
 - 普通用户请以 Releases 页面发布的安装包为准。
 
