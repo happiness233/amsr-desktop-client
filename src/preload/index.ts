@@ -20,6 +20,15 @@ function emitApiError(detail: ApiErrorDetail): void {
   for (const listener of apiErrorListeners) listener(detail)
 }
 
+/** 去掉 Vue 响应式 Proxy，避免 IPC 结构化克隆失败 */
+function plainClone<T>(value: T): T {
+  try {
+    return JSON.parse(JSON.stringify(value)) as T
+  } catch {
+    return value
+  }
+}
+
 /** 统一拦截 IPC 结果，把登录过期 / 网络异常广播给渲染进程做全局提示 */
 async function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   const res = await ipcRenderer.invoke(channel, ...args)
@@ -46,7 +55,7 @@ const api = {
   works: {
     list: (query: unknown) => invoke('works:list', query),
     sameEdition: (work: unknown, force?: boolean) =>
-      invoke('works:same-edition', work, !!force),
+      invoke('works:same-edition', plainClone(work), !!force),
     onSameEditionChanged: (cb: () => void) => {
       const listener = (): void => cb()
       ipcRenderer.on('works:same-edition-changed', listener)

@@ -462,8 +462,11 @@ async function loadSameEditions(force = false): Promise<void> {
   }
   sameEditionBusy.value = true
   try {
-    sameEditions.value = await window.api.works.sameEdition(props.work, force)
-  } catch {
+    // 必须传纯对象：Vue 响应式 Proxy 无法通过 IPC 结构化克隆
+    const plain = JSON.parse(JSON.stringify(props.work)) as WorkItem
+    sameEditions.value = await window.api.works.sameEdition(plain, force)
+  } catch (e) {
+    console.error('[same-edition] 查询失败', e)
     sameEditions.value = []
   } finally {
     sameEditionBusy.value = false
