@@ -251,9 +251,9 @@ let gainNode: GainNode | null = null
 let compressorNode: DynamicsCompressorNode | null = null
 let sourceNode: MediaElementAudioSourceNode | null = null
 
-/** 把界面音量（0~2）映射成实际增益：100% 以内线性，超过 100% 加快放大（200% ≈ 4 倍 / +12dB） */
+/** 把界面音量（0~2）映射成实际增益：100% 以内线性，超过 100% 加快放大（200% = 8 倍 / +18dB） */
 function volumeToGain(v: number): number {
-  return v <= 1 ? v : 1 + (v - 1) * 3
+  return v <= 1 ? v : 1 + (v - 1) * 7
 }
 
 /** 懒建立音频增益图；失败时返回 false，音量将回退到原生上限 1.0 */
@@ -268,10 +268,10 @@ function ensureGainGraph(el: HTMLVideoElement): boolean {
     const source = ctx.createMediaElementSource(el)
     const gain = ctx.createGain()
     const compressor = ctx.createDynamicsCompressor()
-    // 只在超过 100% 时介入压限；提升增益时压住瞬态峰值，响度更高且不易破音
+    // 只在超过 100% 时介入压限；高比值硬限幅压住 8 倍增益下的峰值，响度更高且不易破音
     compressor.threshold.value = 0
     compressor.knee.value = 12
-    compressor.ratio.value = 10
+    compressor.ratio.value = 20
     compressor.attack.value = 0.003
     compressor.release.value = 0.25
     gain.gain.value = state.muted ? 0 : volumeToGain(effectiveVolume())
@@ -311,7 +311,7 @@ function writeVolume(value: number, el: HTMLVideoElement): void {
     // 用 setTargetAtTime 平滑过渡，避免突然跳变产生「啪」的爆音
     gainNode.gain.setTargetAtTime(volumeToGain(v), now, 0.015)
     if (compressorNode) {
-      compressorNode.threshold.setTargetAtTime(v > 1 ? -12 : 0, now, 0.02)
+      compressorNode.threshold.setTargetAtTime(v > 1 ? -6 : 0, now, 0.02)
     }
     // 走增益图时原生音量保持满格，避免二次衰减
     el.volume = 1
