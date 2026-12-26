@@ -46,7 +46,12 @@ const api = {
   works: {
     list: (query: unknown) => invoke('works:list', query),
     sameEdition: (work: unknown, force?: boolean) =>
-      invoke('works:same-edition', work, !!force)
+      invoke('works:same-edition', work, !!force),
+    onSameEditionChanged: (cb: () => void) => {
+      const listener = (): void => cb()
+      ipcRenderer.on('works:same-edition-changed', listener)
+      return () => ipcRenderer.removeListener('works:same-edition-changed', listener)
+    }
   },
   playlists: {
     list: () => invoke('playlists:list'),

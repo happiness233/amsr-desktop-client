@@ -163,17 +163,21 @@ async function buildIndex(force: boolean): Promise<EditionIndex> {
   }
 }
 
-/** 从作品自身语言标签或标题前缀推断版本名，如「简体」「繁体」「日文」 */
+/** 从作品自身标题或自身 RJ 对应的语言标签推断版本名，如「简体」「繁体」「日文」 */
 function editionLabel(work: WorkItem): string {
-  for (const l of work.languageEditions) {
-    const s = `${l.lang} ${l.label}`.toLowerCase()
-    if (s.includes('hans') || l.label.includes('简') || l.label.includes('簡')) return '简体'
-    if (s.includes('hant') || l.label.includes('繁')) return '繁体'
-    if (s.includes('jpn') || l.label.includes('日')) return '日文'
-  }
   const t = work.title || ''
-  if (/【简体中文版】|【簡体/.test(t)) return '简体'
-  if (/【繁体中文版】|【繁體/.test(t)) return '繁体'
+  if (/【简体|【簡体/.test(t)) return '简体'
+  if (/【繁体|【繁體/.test(t)) return '繁体'
+  if (/【日本語版】|【日文版】/.test(t)) return '日文'
+  // language_editions 列出的是全部语言版本，不能遍历取第一条；只取与自身 RJ 对应的那一项
+  const rj = (work.rj || '').toUpperCase()
+  const own = work.languageEditions.find((l) => l.workno && l.workno.toUpperCase() === rj)
+  if (own) {
+    const s = `${own.lang} ${own.label}`.toLowerCase()
+    if (s.includes('hans') || own.label.includes('简') || own.label.includes('簡')) return '简体'
+    if (s.includes('hant') || own.label.includes('繁')) return '繁体'
+    if (s.includes('jpn') || own.label.includes('日')) return '日文'
+  }
   return ''
 }
 

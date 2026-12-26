@@ -51,6 +51,7 @@ export interface HappiEarApi {
   works: {
     list(query: WorksQuery): Promise<WorksListResult>
     sameEdition(work: WorkItem, force?: boolean): Promise<SameEditionMatch[]>
+    onSameEditionChanged(cb: () => void): () => void
   }
   playlists: {
     list(): Promise<PlaylistListResult>

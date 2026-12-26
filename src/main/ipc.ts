@@ -73,6 +73,14 @@ import {
 } from './lyricWindow'
 import type { LyricStyle } from '../shared/types'
 
+/** 收藏 / 歌单变动后清索引并广播，让已打开的作品详情页（含后台标签）及时刷新同源提示 */
+function notifySameEditionChanged(): void {
+  invalidateSameEditionCache()
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('works:same-edition-changed')
+  }
+}
+
 export function registerIpc(): void {
   registerUiStateIpc()
   initLyricStyle()
@@ -269,7 +277,7 @@ export function registerIpc(): void {
   ipcMain.handle('favorites:list', (_event, query: WorksQuery) => listFavorites(query ?? {}))
   ipcMain.handle('favorites:set', async (_event, workId: string, rating: number | null) => {
     const res = await setFavorite(workId ?? '', rating == null ? null : Number(rating))
-    if (res.ok) invalidateSameEditionCache()
+    if (res.ok) notifySameEditionChanged()
     return res
   })
   ipcMain.handle('favorites:ids', (_event, force: boolean) => getFavoriteIds(!!force))
@@ -281,7 +289,7 @@ export function registerIpc(): void {
   )
   ipcMain.handle('playlist:create', async (_event, param: PlaylistCreateParam) => {
     const res = await createPlaylist(param ?? { name: '', description: '', privacy: 0 })
-    if (res.ok) invalidateSameEditionCache()
+    if (res.ok) notifySameEditionChanged()
     return res
   })
   ipcMain.handle('playlist:update', (_event, param: PlaylistUpdateParam) =>
@@ -289,17 +297,17 @@ export function registerIpc(): void {
   )
   ipcMain.handle('playlist:delete', async (_event, id: string) => {
     const res = await deletePlaylist(id ?? '')
-    if (res.ok) invalidateSameEditionCache()
+    if (res.ok) notifySameEditionChanged()
     return res
   })
   ipcMain.handle('playlist:add-works', async (_event, id: string, works: string[]) => {
     const res = await changePlaylistWorks(id ?? '', Array.isArray(works) ? works : [], true)
-    if (res.ok) invalidateSameEditionCache()
+    if (res.ok) notifySameEditionChanged()
     return res
   })
   ipcMain.handle('playlist:remove-works', async (_event, id: string, works: string[]) => {
     const res = await changePlaylistWorks(id ?? '', Array.isArray(works) ? works : [], false)
-    if (res.ok) invalidateSameEditionCache()
+    if (res.ok) notifySameEditionChanged()
     return res
   })
 

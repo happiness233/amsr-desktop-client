@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type {
   PlaylistItem,
   SameEditionMatch,
@@ -452,9 +452,14 @@ async function refreshFavorite(): Promise<void> {
 /* ---------- 同源作品（简繁 / 日文版本） ---------- */
 const sameEditions = ref<SameEditionMatch[]>([])
 const sameEditionBusy = ref(false)
+let sameEditionReloadPending = false
+let stopSameEditionListener: (() => void) | null = null
 
 async function loadSameEditions(force = false): Promise<void> {
-  if (sameEditionBusy.value) return
+  if (sameEditionBusy.value) {
+    sameEditionReloadPending = true
+    return
+  }
   sameEditionBusy.value = true
   try {
     sameEditions.value = await window.api.works.sameEdition(props.work, force)
@@ -462,6 +467,10 @@ async function loadSameEditions(force = false): Promise<void> {
     sameEditions.value = []
   } finally {
     sameEditionBusy.value = false
+    if (sameEditionReloadPending) {
+      sameEditionReloadPending = false
+      void loadSameEditions(force)
+    }
   }
 }
 
@@ -487,6 +496,15 @@ onMounted(() => {
     .catch(() => undefined)
     .finally(() => loadAliases())
   void loadSameEditions()
+  // 收藏或歌单变动后，后台标签里的详情页也要刷新同源提示
+  stopSameEditionListener = window.api.works.onSameEditionChanged(() => {
+    void loadSameEditions()
+  })
+})
+
+onUnmounted(() => {
+  stopSameEditionListener?.()
+  stopSameEditionListener = null
 })
 </script>
 
