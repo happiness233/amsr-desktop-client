@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { formatShortcut } from '../../shared/shortcuts'
 import type { DesktopLyricPayload, LyricStyle, LyricWindowState } from '../../shared/types'
 import { ICONS } from './icons'
 
@@ -185,8 +186,12 @@ function stopResize(): void {
           <span v-html="ICONS.closeX"></span>
         </button>
       </div>
-      <div v-else class="ly-locked-hint">
-        已锁定 · {{ unlockShortcut ? `${unlockShortcut} 解锁` : '未设置解锁快捷键' }}
+      <div
+        v-else
+        class="ly-locked-hint"
+        :title="unlockShortcut ? `按 ${formatShortcut(unlockShortcut)} 解锁` : '未设置解锁快捷键'"
+      >
+        已锁定
       </div>
       <!-- 右下角拖拽手柄：调整歌词框大小 -->
       <div

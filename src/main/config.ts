@@ -1,14 +1,15 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
+import { shortenAccelerator } from '../shared/shortcuts'
 import type { AppConfig, ShortcutsConfig } from '../shared/types'
 
 export const DEFAULT_SHORTCUTS: ShortcutsConfig = {
-  togglePlay: 'CommandOrControl+Alt+Space',
-  prev: 'CommandOrControl+Alt+Left',
-  next: 'CommandOrControl+Alt+Right',
-  toggleLyric: 'CommandOrControl+Alt+L',
-  toggleWindow: 'CommandOrControl+Alt+H'
+  togglePlay: 'Ctrl+Alt+Space',
+  prev: 'Ctrl+Alt+Left',
+  next: 'Ctrl+Alt+Right',
+  toggleLyric: 'Ctrl+Alt+L',
+  toggleWindow: 'Ctrl+Alt+H'
 }
 
 const GITHUB_UPDATE_URL =
@@ -99,7 +100,7 @@ function normalizeShortcuts(raw: unknown): ShortcutsConfig {
   const pick = (key: keyof ShortcutsConfig): string => {
     const v = obj[key]
     if (typeof v !== 'string') return DEFAULT_SHORTCUTS[key]
-    return v.trim()
+    return shortenAccelerator(v.trim())
   }
   return {
     togglePlay: pick('togglePlay'),

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { formatShortcut } from '../../../shared/shortcuts'
 import type { ShortcutFailure, ShortcutsConfig } from '../../../shared/types'
 import { useSession } from '../composables/useSession'
 import { isNetworkError } from '../utils/network'
@@ -144,12 +145,12 @@ const shortcuts = reactive<ShortcutsConfig>({
   toggleLyric: '',
   toggleWindow: ''
 })
-const shortcutFields: { key: keyof ShortcutsConfig; label: string; hint: string }[] = [
-  { key: 'togglePlay', label: '播放 / 暂停', hint: 'CommandOrControl+Alt+Space' },
-  { key: 'prev', label: '上一首', hint: 'CommandOrControl+Alt+Left' },
-  { key: 'next', label: '下一首', hint: 'CommandOrControl+Alt+Right' },
-  { key: 'toggleLyric', label: '桌面歌词开关', hint: 'CommandOrControl+Alt+L' },
-  { key: 'toggleWindow', label: '显示 / 隐藏主窗口', hint: 'CommandOrControl+Alt+H' }
+const shortcutFields: { key: keyof ShortcutsConfig; label: string }[] = [
+  { key: 'togglePlay', label: '播放 / 暂停' },
+  { key: 'prev', label: '上一首' },
+  { key: 'next', label: '下一首' },
+  { key: 'toggleLyric', label: '桌面歌词开关' },
+  { key: 'toggleWindow', label: '显示 / 隐藏主窗口' }
 ]
 
 /** 正在录制的快捷键字段，null 表示未录制 */
@@ -162,7 +163,7 @@ function keyToAccelerator(e: KeyboardEvent): string | null {
   if (code === 'Escape' || code === 'Backspace') return null
 
   const mods: string[] = []
-  if (e.ctrlKey) mods.push('CommandOrControl')
+  if (e.ctrlKey) mods.push('Ctrl')
   if (e.altKey) mods.push('Alt')
   if (e.shiftKey) mods.push('Shift')
   if (e.metaKey) mods.push('Super')
@@ -457,11 +458,11 @@ async function importBackup(): Promise<void> {
 }
 
 const DEFAULT_SHORTCUTS: ShortcutsConfig = {
-  togglePlay: 'CommandOrControl+Alt+Space',
-  prev: 'CommandOrControl+Alt+Left',
-  next: 'CommandOrControl+Alt+Right',
-  toggleLyric: 'CommandOrControl+Alt+L',
-  toggleWindow: 'CommandOrControl+Alt+H'
+  togglePlay: 'Ctrl+Alt+Space',
+  prev: 'Ctrl+Alt+Left',
+  next: 'Ctrl+Alt+Right',
+  toggleLyric: 'Ctrl+Alt+L',
+  toggleWindow: 'Ctrl+Alt+H'
 }
 
 async function saveShortcuts(): Promise<void> {
@@ -917,7 +918,7 @@ async function handleClearToken(): Promise<void> {
                 <span class="rec-dot"></span> 请按下快捷键…（Esc 取消 / Backspace 清空）
               </template>
               <template v-else-if="shortcuts[f.key]">
-                {{ shortcuts[f.key] }}
+                {{ formatShortcut(shortcuts[f.key]) }}
               </template>
               <template v-else>
                 <span class="sc-placeholder">点击录入快捷键</span>
@@ -944,7 +945,7 @@ async function handleClearToken(): Promise<void> {
         <div v-if="shortcutFailures.length > 0" class="fail-list">
           <div v-for="f in shortcutFailures" :key="f.action" class="fail-item">
             <span class="fail-label">{{ f.label }}</span>
-            <code>{{ f.accelerator }}</code>
+            <code>{{ formatShortcut(f.accelerator) }}</code>
             <span class="fail-st">注册失败</span>
           </div>
         </div>

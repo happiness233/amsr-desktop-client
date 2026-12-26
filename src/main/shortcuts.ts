@@ -1,4 +1,5 @@
 import { globalShortcut } from 'electron'
+import { formatShortcut } from '../shared/shortcuts'
 import type { ShortcutApplyResult, ShortcutFailure, ShortcutsConfig } from '../shared/types'
 import { readConfig } from './config'
 import { sendCommand } from './tray'
@@ -38,7 +39,7 @@ export function applyShortcuts(patch?: Partial<ShortcutsConfig>): ShortcutApplyR
   }
 
   if (failed.length > 0) {
-    const text = failed.map((f) => `${f.label}（${f.accelerator}）`).join('、')
+    const text = failed.map((f) => `${f.label}（${formatShortcut(f.accelerator)}）`).join('、')
     return {
       ok: false,
       message: `以下快捷键被其他程序占用或格式无效：${text}`,

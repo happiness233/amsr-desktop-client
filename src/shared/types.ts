@@ -1,4 +1,4 @@
-/** 全局快捷键（Electron accelerator 写法，例如 CommandOrControl+Alt+Space） */
+/** 全局快捷键（Electron accelerator 写法，例如 Ctrl+Alt+Space） */
 export interface ShortcutsConfig {
   /** 播放 / 暂停 */
   togglePlay: string
