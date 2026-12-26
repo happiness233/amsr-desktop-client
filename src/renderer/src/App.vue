@@ -777,6 +777,7 @@ onBeforeUnmount(() => {
                 @back="goBack"
                 @search="goSearch"
                 @open-playlist="openPlaylist"
+                @open-work="openWork"
               />
               <PlaylistsView
                 v-else-if="tab.type === 'playlists'"

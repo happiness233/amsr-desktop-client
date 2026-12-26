@@ -118,8 +118,13 @@ function normalizeWork(raw: Record<string, unknown>): WorkItem {
     ? (raw.language_editions as Array<Record<string, unknown>>)
     : []
   const languageEditions = langsRaw
-    .map((l) => asString(l.label))
-    .filter(Boolean)
+    .map((l) => ({
+      lang: asString(l.lang),
+      label: asString(l.label),
+      workno: asString(l.workno),
+      editionId: Number(l.edition_id ?? 0) || 0
+    }))
+    .filter((l) => l.label || l.workno || l.editionId > 0)
   const rj =
     asString(raw.source_id) ||
     (raw.id != null ? `RJ${String(raw.id).padStart(8, '0')}` : '')

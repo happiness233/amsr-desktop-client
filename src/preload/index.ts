@@ -44,7 +44,9 @@ const api = {
     check: () => invoke('auth:check')
   },
   works: {
-    list: (query: unknown) => invoke('works:list', query)
+    list: (query: unknown) => invoke('works:list', query),
+    sameEdition: (work: unknown, force?: boolean) =>
+      invoke('works:same-edition', work, !!force)
   },
   playlists: {
     list: () => invoke('playlists:list'),

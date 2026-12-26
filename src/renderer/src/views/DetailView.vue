@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import type { PlaylistItem, TrackGroup, TrackItem, WorkItem } from '../../../shared/types'
+import type {
+  PlaylistItem,
+  SameEditionMatch,
+  TrackGroup,
+  TrackItem,
+  WorkItem
+} from '../../../shared/types'
 import { ICONS } from '../icons'
 import { useSession } from '../composables/useSession'
 import { useCopy } from '../composables/useCopy'
@@ -14,6 +20,7 @@ const emit = defineEmits<{
   (e: 'back'): void
   (e: 'search', keyword: string): void
   (e: 'open-playlist', playlist: PlaylistItem): void
+  (e: 'open-work', work: WorkItem): void
 }>()
 
 const { state: session } = useSession()
@@ -143,6 +150,7 @@ async function toggleFav(): Promise<void> {
     if (res.ok) {
       favOn.value = !favOn.value
       favMsg.value = res.message
+      void loadSameEditions(true)
     } else {
       favMsg.value = res.message || '操作失败'
     }
@@ -363,6 +371,7 @@ async function addToAllVaPlaylists(): Promise<void> {
     }
   }
   favMsg.value = added > 0 ? `已加入 ${added} 个声优歌单` : '加入失败，请稍后重试'
+  if (added > 0) void loadSameEditions(true)
 }
 
 /** 点击列表项：已加入则移出，未加入则加入；成功后仅就地更新状态，不关闭弹窗 */
@@ -381,6 +390,7 @@ async function togglePlaylist(p: PlaylistItem): Promise<void> {
       favMsg.value = wasAdded
         ? `已从《${session.nonPrivate ? '已隐藏' : plTitle(p)}》移出`
         : `已加入《${session.nonPrivate ? '已隐藏' : plTitle(p)}》`
+      void loadSameEditions(true)
     } else {
       addErr.value = res.message || (wasAdded ? '移出失败' : '加入失败')
     }
@@ -416,6 +426,7 @@ async function createAndAddPlaylist(): Promise<void> {
       // 重新拉取列表与加入状态，让新列表立刻出现在弹窗里
       await loadPlaylistStatus()
       favMsg.value = `已新建《${session.nonPrivate ? '已隐藏' : name}》并加入该作品`
+      void loadSameEditions(true)
     } else {
       addErr.value = res.message || '新建播放列表失败'
     }
@@ -438,6 +449,36 @@ async function refreshFavorite(): Promise<void> {
   }
 }
 
+/* ---------- 同源作品（简繁 / 日文版本） ---------- */
+const sameEditions = ref<SameEditionMatch[]>([])
+const sameEditionBusy = ref(false)
+
+async function loadSameEditions(force = false): Promise<void> {
+  if (sameEditionBusy.value) return
+  sameEditionBusy.value = true
+  try {
+    sameEditions.value = await window.api.works.sameEdition(props.work, force)
+  } catch {
+    sameEditions.value = []
+  } finally {
+    sameEditionBusy.value = false
+  }
+}
+
+function sameEditionText(m: SameEditionMatch): string {
+  const status: string[] = []
+  if (m.inFavorites) status.push('已收藏')
+  if (m.playlistNames.length) {
+    status.push(
+      m.playlistNames.length === 1
+        ? `在「${m.playlistNames[0]}」`
+        : `在「${m.playlistNames[0]}」等 ${m.playlistNames.length} 个歌单`
+    )
+  }
+  const label = m.edition ? `该作品的${m.edition}版` : '该作品其他版本'
+  return `${status.join(' · ')}：${label} · ${m.work.rj || ''}`
+}
+
 onMounted(() => {
   void loadTracks()
   void refreshFavorite()
@@ -445,6 +486,7 @@ onMounted(() => {
   void loadPlaylistStatus()
     .catch(() => undefined)
     .finally(() => loadAliases())
+  void loadSameEditions()
 })
 </script>
 
@@ -610,6 +652,27 @@ onMounted(() => {
               @click="searchRelated('tag', tag)"
             >
               同标签 · {{ tag }}
+            </button>
+          </div>
+
+          <!-- 同源版本提示：收藏 / 播放列表中已有该作品的其他语言版本 -->
+          <div
+            v-if="!session.nonPrivate && sameEditionBusy && sameEditions.length === 0"
+            class="same-editions"
+          >
+            <span class="same-ed-label">正在检查同源版本…</span>
+          </div>
+          <div v-else-if="!session.nonPrivate && sameEditions.length" class="same-editions">
+            <span class="same-ed-label">同源版本</span>
+            <button
+              v-for="m in sameEditions"
+              :key="m.work.id"
+              type="button"
+              class="same-ed-chip"
+              :title="`点击打开 ${m.work.rj} 详情`"
+              @click="emit('open-work', m.work)"
+            >
+              {{ sameEditionText(m) }}
             </button>
           </div>
 
@@ -1212,6 +1275,33 @@ onMounted(() => {
 .related-chip:hover {
   background: rgba(138, 180, 255, 0.18);
   border-color: rgba(138, 180, 255, 0.45);
+}
+.same-editions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.same-ed-label {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-right: 2px;
+}
+.same-ed-chip {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(110, 231, 183, 0.35);
+  background: rgba(110, 231, 183, 0.09);
+  color: var(--ok);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.same-ed-chip:hover {
+  background: rgba(110, 231, 183, 0.18);
+  border-color: rgba(110, 231, 183, 0.6);
 }
 .actions {
   display: flex;

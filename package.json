@@ -1,6 +1,6 @@
 {
   "name": "happiear",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "private": true,
   "description": "基于 AMSR.one 网站服务作为后端的第三方桌面客户端，使用 Electron + Vue 3 从零构建，供个人使用。",
   "main": "./out/main/index.js",

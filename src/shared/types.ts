@@ -150,6 +150,23 @@ export interface CheckResult extends Result {
   user?: UserInfo | null
 }
 
+/** 同一作品的语言版本信息（来自接口 language_editions） */
+export interface LanguageEdition {
+  lang: string
+  label: string
+  workno: string
+  /** 同一作品各语言版本共享的 edition_id，用于精确识别同源作品 */
+  editionId: number
+}
+
+/** 收藏 / 播放列表中与当前作品同源的其他语言版本 */
+export interface SameEditionMatch {
+  work: WorkItem
+  edition: string
+  inFavorites: boolean
+  playlistNames: string[]
+}
+
 export interface WorkItem {
   /** 接口内部作品 id（音轨接口需要用它） */
   id: string
@@ -167,7 +184,7 @@ export interface WorkItem {
   rate: number
   release: string
   price: number
-  languageEditions: string[]
+  languageEditions: LanguageEdition[]
   /** 当前账号对该作品的评分（1-5），未收藏为 null */
   userRating: number | null
 }

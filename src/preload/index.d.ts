@@ -20,11 +20,13 @@ import type {
   PlaylistListResult,
   PlaylistUpdateParam,
   Result,
+  SameEditionMatch,
   ShortcutApplyResult,
   SubtitleResult,
   TrayStatePayload,
   TracksResult,
   WorkDuration,
+  WorkItem,
   UpdaterStatus,
   WorksListResult,
   WorksQuery
@@ -48,6 +50,7 @@ export interface HappiEarApi {
   }
   works: {
     list(query: WorksQuery): Promise<WorksListResult>
+    sameEdition(work: WorkItem, force?: boolean): Promise<SameEditionMatch[]>
   }
   playlists: {
     list(): Promise<PlaylistListResult>

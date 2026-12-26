@@ -14,6 +14,7 @@ import type {
   PlaylistCreateParam,
   PlaylistUpdateParam,
   TrayStatePayload,
+  WorkItem,
   WorksQuery
 } from '../shared/types'
 import {
@@ -53,6 +54,7 @@ import {
   saveDurationFromGroups
 } from './workDurations'
 import { applyShortcuts } from './shortcuts'
+import { findSameEditionWorks, invalidateSameEditionCache } from './sameEdition'
 import { exportBackup, importBackup } from './backup'
 import { sendCommand, updateTrayState } from './tray'
 import { registerUiStateIpc } from './uiState'
@@ -265,26 +267,41 @@ export function registerIpc(): void {
   )
   ipcMain.handle('categories:list', (_event, kind: CategoryKind) => listCategories(kind))
   ipcMain.handle('favorites:list', (_event, query: WorksQuery) => listFavorites(query ?? {}))
-  ipcMain.handle('favorites:set', (_event, workId: string, rating: number | null) =>
-    setFavorite(workId ?? '', rating == null ? null : Number(rating))
-  )
+  ipcMain.handle('favorites:set', async (_event, workId: string, rating: number | null) => {
+    const res = await setFavorite(workId ?? '', rating == null ? null : Number(rating))
+    if (res.ok) invalidateSameEditionCache()
+    return res
+  })
   ipcMain.handle('favorites:ids', (_event, force: boolean) => getFavoriteIds(!!force))
+  ipcMain.handle('works:same-edition', (_event, work: WorkItem, force: boolean) =>
+    findSameEditionWorks(work ?? ({} as WorkItem), !!force)
+  )
   ipcMain.handle('playlist:works', (_event, playlistId: string, query: WorksQuery) =>
     listPlaylistWorks(playlistId ?? '', query ?? {})
   )
-  ipcMain.handle('playlist:create', (_event, param: PlaylistCreateParam) =>
-    createPlaylist(param ?? { name: '', description: '', privacy: 0 })
-  )
+  ipcMain.handle('playlist:create', async (_event, param: PlaylistCreateParam) => {
+    const res = await createPlaylist(param ?? { name: '', description: '', privacy: 0 })
+    if (res.ok) invalidateSameEditionCache()
+    return res
+  })
   ipcMain.handle('playlist:update', (_event, param: PlaylistUpdateParam) =>
     updatePlaylist(param ?? { id: '', name: '', description: '', privacy: 0 })
   )
-  ipcMain.handle('playlist:delete', (_event, id: string) => deletePlaylist(id ?? ''))
-  ipcMain.handle('playlist:add-works', (_event, id: string, works: string[]) =>
-    changePlaylistWorks(id ?? '', Array.isArray(works) ? works : [], true)
-  )
-  ipcMain.handle('playlist:remove-works', (_event, id: string, works: string[]) =>
-    changePlaylistWorks(id ?? '', Array.isArray(works) ? works : [], false)
-  )
+  ipcMain.handle('playlist:delete', async (_event, id: string) => {
+    const res = await deletePlaylist(id ?? '')
+    if (res.ok) invalidateSameEditionCache()
+    return res
+  })
+  ipcMain.handle('playlist:add-works', async (_event, id: string, works: string[]) => {
+    const res = await changePlaylistWorks(id ?? '', Array.isArray(works) ? works : [], true)
+    if (res.ok) invalidateSameEditionCache()
+    return res
+  })
+  ipcMain.handle('playlist:remove-works', async (_event, id: string, works: string[]) => {
+    const res = await changePlaylistWorks(id ?? '', Array.isArray(works) ? works : [], false)
+    if (res.ok) invalidateSameEditionCache()
+    return res
+  })
 
   ipcMain.handle('lyric:toggle', () => toggleLyricWindow())
   ipcMain.handle('lyric:set-locked', (_event, locked: boolean) => setLyricLocked(!!locked))
