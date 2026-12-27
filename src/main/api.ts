@@ -129,6 +129,15 @@ function normalizeWork(raw: Record<string, unknown>): WorkItem {
   const rj =
     asString(raw.source_id) ||
     (raw.id != null ? `RJ${String(raw.id).padStart(8, '0')}` : '')
+  const transInfo =
+    raw.translation_info && typeof raw.translation_info === 'object' && !Array.isArray(raw.translation_info)
+      ? (raw.translation_info as Record<string, unknown>)
+      : null
+  const attrLang = asString(raw.work_attributes)
+    .split(',')
+    .map((x) => x.trim())
+    .find((x) => ['JPN', 'CHI_HANS', 'CHI_HANT', 'KO_KR', 'ENG'].includes(x))
+  const ownLang = asString(transInfo?.lang) || attrLang || ''
   const playlistStatusRaw =
     raw.playlistStatus && typeof raw.playlistStatus === 'object' && !Array.isArray(raw.playlistStatus)
       ? (raw.playlistStatus as Record<string, unknown>)
@@ -161,7 +170,8 @@ function normalizeWork(raw: Record<string, unknown>): WorkItem {
     ageCategory: asString(raw.age_category_string),
     rateCount: Number(raw.rate_count ?? 0) || 0,
     reviewCount: Number(raw.review_count ?? 0) || 0,
-    playlistStatus: Object.keys(playlistStatus).length ? playlistStatus : undefined
+    playlistStatus: Object.keys(playlistStatus).length ? playlistStatus : undefined,
+    lang: ownLang
   }
 }
 

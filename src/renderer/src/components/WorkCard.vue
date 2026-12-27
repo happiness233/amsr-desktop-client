@@ -133,16 +133,18 @@ function copyVas(e: Event): void {
           @click="copyRj"
           >{{ work.rj }}</span
         >
-        <span v-if="work.hasSubtitle" class="subs">字幕</span>
-        <span v-if="editionLabel" class="edition-badge" :title="`语言版本：${editionLabel}`">
-          {{ editionLabel }}
-        </span>
-        <span
-          v-if="activePlaylists.length"
-          class="playlist-badge"
-          :title="`已在歌单：${activePlaylists.join(' / ')}`"
-        >
-          歌单 {{ activePlaylists.length }}
+        <span class="cover-badges">
+          <span v-if="work.hasSubtitle" class="subs">字幕</span>
+          <span v-if="editionLabel" class="edition-badge" :title="`语言版本：${editionLabel}`">
+            {{ editionLabel }}
+          </span>
+          <span
+            v-if="activePlaylists.length"
+            class="playlist-badge"
+            :title="`已在歌单：${activePlaylists.join(' / ')}`"
+          >
+            歌单 {{ activePlaylists.length }}
+          </span>
         </span>
         <span class="play" v-html="ICONS.play"></span>
       </template>
@@ -243,8 +245,6 @@ function copyVas(e: Event): void {
 <style scoped>
 .edition-badge,
 .playlist-badge {
-  position: absolute;
-  z-index: 2;
   height: 20px;
   padding: 0 7px;
   border-radius: 999px;
@@ -254,8 +254,6 @@ function copyVas(e: Event): void {
   white-space: nowrap;
 }
 .edition-badge {
-  left: 8px;
-  bottom: 8px;
   background: rgba(12, 18, 30, 0.72);
   border: 1px solid rgba(138, 180, 255, 0.35);
   color: var(--accent-strong);
@@ -264,8 +262,6 @@ function copyVas(e: Event): void {
   text-overflow: ellipsis;
 }
 .playlist-badge {
-  right: 8px;
-  bottom: 8px;
   background: rgba(12, 18, 30, 0.72);
   border: 1px solid rgba(255, 190, 100, 0.35);
   color: #ffd28a;
@@ -373,11 +369,19 @@ function copyVas(e: Event): void {
   text-decoration: underline dotted rgba(138, 180, 255, 0.7);
   text-underline-offset: 3px;
 }
-.subs {
+.cover-badges {
   position: absolute;
   z-index: 2;
-  bottom: 10px;
-  left: 10px;
+  left: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 16px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.subs {
   font-size: 10px;
   line-height: 1;
   padding: 4px 6px;

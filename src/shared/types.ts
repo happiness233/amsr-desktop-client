@@ -207,6 +207,8 @@ export interface WorkItem {
   reviewCount?: number
   /** 在指定播放列表中的加入状态（列表请求带 withPlaylists 时返回） */
   playlistStatus?: Record<string, boolean>
+  /** 该作品自身的语言代码，如 JPN / CHI_HANS / CHI_HANT / KO_KR */
+  lang?: string
 }
 
 export interface CategoryItem {
