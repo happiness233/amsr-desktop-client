@@ -1,4 +1,4 @@
-import { BrowserWindow, screen } from 'electron'
+import { app, BrowserWindow, screen } from 'electron'
 import { join } from 'path'
 import type { DesktopLyricPayload, LyricStyle, LyricWindowState } from '../shared/types'
 import { readConfig, saveConfig } from './config'
@@ -15,6 +15,34 @@ const lyricState: LyricWindowState = { visible: false, locked: false }
 
 /** 当前歌词配色（主进程缓存，供新窗口立即拿到） */
 let lyricStyle: LyricStyle = { color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58, fontSize: 21 }
+
+/** 置顶保活定时器：窗口可见时周期性重申最前，防止被游戏或其他置顶程序覆盖 */
+let topMostTimer: ReturnType<typeof setInterval> | null = null
+
+/**
+ * 把歌词窗口重新提到 Windows 置顶栈最前。
+ * Chromium 对相同的 alwaysOnTop 状态会跳过 SetWindowPos，所以先撤销再以最高级别重设；
+ * 不改变窗口位置、大小与焦点，不会闪烁。
+ */
+function enforceTopMost(): void {
+  const win = lyricWindow
+  if (!win || win.isDestroyed() || !lyricState.visible) return
+  win.setAlwaysOnTop(false)
+  win.setAlwaysOnTop(true, 'screen-saver')
+}
+
+function startTopMostKeepAlive(): void {
+  if (topMostTimer) return
+  topMostTimer = setInterval(() => enforceTopMost(), 2000)
+}
+
+function stopTopMostKeepAlive(): void {
+  if (!topMostTimer) return
+  clearInterval(topMostTimer)
+  topMostTimer = null
+}
+
+app.on('browser-window-focus', () => enforceTopMost())
 
 export function setMainWindow(win: BrowserWindow): void {
   mainWindow = win
@@ -54,6 +82,8 @@ function applyLock(): void {
   } else {
     lyricWindow.setIgnoreMouseEvents(false)
   }
+  // 切换鼠标穿透会改窗口扩展样式，容易被其他置顶窗口抢前，立即重申最前
+  enforceTopMost()
 }
 
 function createLyricWindow(): BrowserWindow {
@@ -88,10 +118,11 @@ function createLyricWindow(): BrowserWindow {
       nodeIntegration: false
     }
   })
-  win.setAlwaysOnTop(true, 'floating')
+  win.setAlwaysOnTop(true, 'screen-saver')
 
   win.on('closed', () => {
     if (lyricWindow === win) {
+      stopTopMostKeepAlive()
       lyricWindow = null
       lyricState.visible = false
       lyricState.locked = false
@@ -110,6 +141,7 @@ function createLyricWindow(): BrowserWindow {
     if (win.isDestroyed()) return
     if (lyricState.visible) win.showInactive()
     applyLock()
+    startTopMostKeepAlive()
   })
 
   if (process.env['ELECTRON_RENDERER_URL']) {
@@ -135,12 +167,14 @@ export function toggleLyricWindow(): LyricWindowState {
     lyricWindow.webContents.send('lyric:data', lastPayload)
     lyricWindow.showInactive()
     applyLock()
+    startTopMostKeepAlive()
     broadcastState()
   }
   return snapshotState()
 }
 
 export function hideLyricWindow(): LyricWindowState {
+  stopTopMostKeepAlive()
   if (lyricWindow && !lyricWindow.isDestroyed()) {
     lyricWindow.hide()
   }
@@ -228,6 +262,7 @@ export function resizeLyricWindow(width: number, height: number, persist = true)
 }
 
 export function destroyLyricWindow(): void {
+  stopTopMostKeepAlive()
   if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.destroy()
   lyricWindow = null
   lyricState.visible = false
