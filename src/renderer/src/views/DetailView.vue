@@ -100,7 +100,14 @@ async function loadTracks(): Promise<void> {
     const res = await window.api.tracks.list(props.work.id)
     if (res.ok && res.data) {
       groups.value = res.data.groups
-      activeGroup.value = 0
+      // 恢复上次为该作品选中的音轨分组（没有记录时默认第一组）
+      const sess = player.getSessionForWork(props.work.id)
+      let gi = 0
+      if (sess?.groupKey) {
+        const found = res.data.groups.findIndex((g) => g.key === sess.groupKey)
+        if (found >= 0) gi = found
+      }
+      activeGroup.value = gi
     } else {
       groups.value = []
       error.value = res.message || '加载音轨失败'

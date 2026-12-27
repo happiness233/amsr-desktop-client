@@ -344,6 +344,13 @@ export interface HistoryItem {
   work: WorkItem
   playedAt: number
   trackTitle: string
+  /** 播放的音轨 key（用于从历史精确续播） */
+  trackKey?: string
+  /** 音轨所在分组 key 与显示名 */
+  groupKey?: string
+  groupLabel?: string
+  /** 音轨在该分组内的下标 */
+  trackIndex?: number
 }
 
 export interface HistoryResult extends Result {

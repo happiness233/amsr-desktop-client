@@ -35,6 +35,8 @@ interface PlayerState {
   needsDownload: boolean
   /** 长时间卡在加载中（看门狗触发），用于弹窗提醒检查代理 */
   stuck: boolean
+  /** 启动时从上次播放会话恢复（尚未真正加载媒体，首次点播放时才拉取音轨并续播） */
+  restored: boolean
 }
 
 interface PlayerPrefs {
@@ -51,6 +53,7 @@ type ProgressMap = Record<string, ProgressEntry>
 
 const PREFS_KEY = 'playerPrefs'
 const PROGRESS_KEY = 'playbackProgress'
+const SESSION_KEY = 'lastSession'
 const STATS_KEY = 'playStats'
 const RATE_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2]
 /** 音量可放大到 200%（超过推荐音量 100%） */
@@ -103,6 +106,76 @@ function loadProgressMap(): ProgressMap {
 function saveProgressMap(map: ProgressMap): void {
   try {
     window.api.ui.setState(PROGRESS_KEY, map)
+  } catch {
+    // 忽略
+  }
+}
+
+/** 上次播放会话：作品 + 音轨分组 + 音轨 + 队列下标 + 秒数，程序重启后可继续播放 */
+interface SavedSession {
+  work: WorkItem
+  groupKey: string
+  groupLabel: string
+  trackKey: string
+  trackTitle: string
+  trackIndex: number
+  position: number
+  duration: number
+  updatedAt: number
+}
+
+function loadSession(): SavedSession | null {
+  try {
+    const raw = window.api.ui.getState<Partial<SavedSession>>(SESSION_KEY)
+    if (!raw || typeof raw !== 'object') return null
+    if (!raw.work || typeof raw.work !== 'object' || !(raw.work as WorkItem).id) return null
+    if (typeof raw.trackKey !== 'string' || !raw.trackKey) return null
+    return {
+      work: raw.work as WorkItem,
+      groupKey: typeof raw.groupKey === 'string' ? raw.groupKey : '',
+      groupLabel: typeof raw.groupLabel === 'string' ? raw.groupLabel : '',
+      trackKey: raw.trackKey,
+      trackTitle: typeof raw.trackTitle === 'string' ? raw.trackTitle : '',
+      trackIndex: Number(raw.trackIndex) || 0,
+      position: Math.max(0, Number(raw.position) || 0),
+      duration: Math.max(0, Number(raw.duration) || 0),
+      updatedAt: Number(raw.updatedAt) || 0
+    }
+  } catch {
+    return null
+  }
+}
+
+const savedSession: { current: SavedSession | null } = { current: loadSession() }
+
+function writeSession(): void {
+  try {
+    window.api.ui.setState(SESSION_KEY, savedSession.current)
+  } catch {
+    // 忽略
+  }
+}
+
+/** 把当前播放状态写入会话记录（切歌时 position 传续播点，进度更新时传当前秒数） */
+function saveSessionFromState(position: number): void {
+  const w = state.work
+  const t = state.current
+  if (!w?.id || !t?.key) return
+  try {
+    const plainWork = JSON.parse(JSON.stringify(w)) as WorkItem
+    const prev = savedSession.current
+    savedSession.current = {
+      work: plainWork,
+      groupKey: state.group?.key || prev?.groupKey || '',
+      groupLabel: state.group?.label || prev?.groupLabel || '',
+      trackKey: t.key,
+      trackTitle: t.title || prev?.trackTitle || '',
+      trackIndex: state.index >= 0 ? state.index : (prev?.trackIndex ?? 0),
+      position: Math.max(0, Math.floor(position)),
+      duration: Math.max(0, state.duration || t.duration || 0),
+      updatedAt: Date.now()
+    }
+    writeSession()
   } catch {
     // 忽略
   }
@@ -170,7 +243,8 @@ const state = reactive<PlayerState>({
   resumedFrom: 0,
   videoFailed: false,
   needsDownload: false,
-  stuck: false
+  stuck: false,
+  restored: false
 })
 
 // 加载态统一看门狗：任何来源把 loading 置 true 都开始计时，false 则清除。
@@ -182,6 +256,33 @@ watch(
     else clearStuckWatch()
   }
 )
+
+// 启动时恢复上次播放会话（只恢复界面状态，不自动播放；首次点播放时再拉取最新音轨地址续播）
+;(function restoreSessionState() {
+  const s = savedSession.current
+  if (!s) return
+  const miniTrack: TrackItem = {
+    key: s.trackKey,
+    title: s.trackTitle || '上次播放的音轨',
+    duration: s.duration || 0,
+    streamUrl: '',
+    lowUrl: '',
+    downloadUrl: '',
+    subtitleUrl: '',
+    isVideo: false,
+    needsDownload: false
+  }
+  state.work = s.work
+  state.group = { key: s.groupKey, label: s.groupLabel, tracks: [miniTrack] }
+  state.queue = []
+  state.index = -1
+  state.current = miniTrack
+  state.currentTime = Math.max(0, s.position || 0)
+  state.duration = Math.max(0, s.duration || 0)
+  state.playing = false
+  state.loading = false
+  state.restored = true
+})()
 
 // 用 video 元素承载所有媒体：它能播纯音频，也能在需要时显示视频画面。
 // 不挂到 DOM 时只输出声音；播放页会把它挂上以显示画面。
@@ -335,6 +436,14 @@ function noteProgress(position: number, force = false): void {
   const map = loadProgressMap()
   map[key] = { position: Math.max(0, Math.floor(position)), updatedAt: now }
   saveProgressMap(map)
+  // 同步更新上次播放会话的位置，重启后可直接从该音轨的该秒数继续
+  const sess = savedSession.current
+  if (sess && sess.work.id === state.work?.id && sess.trackKey === state.current?.key) {
+    sess.position = Math.max(0, Math.floor(position))
+    if (state.duration > 0) sess.duration = state.duration
+    sess.updatedAt = now
+    writeSession()
+  }
 }
 
 function stopFade(): void {
@@ -415,6 +524,7 @@ function ensureAudio(): HTMLVideoElement {
   })
   el.addEventListener('pause', () => {
     state.playing = false
+    if (state.current && !state.restored) noteProgress(el.currentTime, true)
   })
   el.addEventListener('waiting', () => {
     state.loading = true
@@ -464,7 +574,7 @@ function ensureAudio(): HTMLVideoElement {
   return el
 }
 
-function playAt(index: number, autoplay = true): void {
+function playAt(index: number, autoplay = true, resumeOverride?: number): void {
   const len = state.queue.length
   if (len === 0) return
   const i = ((index % len) + len) % len
@@ -473,10 +583,11 @@ function playAt(index: number, autoplay = true): void {
   state.index = i
   shufflePlayed.add(i)
   state.current = track
-  state.currentTime = 0
+  state.currentTime = resumeOverride != null ? Math.max(0, resumeOverride) : 0
   state.duration = track.duration || 0
   state.error = ''
   state.usingLow = false
+  state.restored = false
   state.loading = true
   lastObservedTime = 0
   waitingRetried = false
@@ -488,7 +599,15 @@ function playAt(index: number, autoplay = true): void {
 
   const key = progressKey()
   const saved = key ? loadProgressMap()[key] : undefined
-  pendingResume = saved && saved.position > 1 ? saved.position : 0
+  pendingResume =
+    resumeOverride != null
+      ? Math.max(0, resumeOverride)
+      : saved && saved.position > 1
+        ? saved.position
+        : 0
+  // 记录本次播放会话（作品 / 分组 / 音轨 / 下标 / 续播秒数）
+  saveSessionFromState(pendingResume)
+  if (autoplay && state.work) notePlayHistory(state.work, state.group, track, i)
 
   const el = ensureAudio()
   el.src = track.streamUrl || track.lowUrl
@@ -603,21 +722,24 @@ function onEnded(): void {
   next(false)
 }
 
-/** 播放某个作品的某个音轨分组，从 startIndex 开始 */
-function playWork(work: WorkItem, group: TrackGroup, startIndex = 0): void {
-  shufflePlayed.clear()
-  state.work = work
-  state.group = group
-  state.queue = group.tracks
-  notePlayStat(work)
-  playAt(startIndex, true)
+/** 记录播放历史（按音轨粒度，记录分组与音轨 key，便于从历史直接续播） */
+function notePlayHistory(
+  work: WorkItem,
+  group: TrackGroup | null,
+  track: TrackItem,
+  index: number
+): void {
   try {
     const plainWork = JSON.parse(JSON.stringify(work)) as WorkItem
     void window.api.history
       .add({
         work: plainWork,
         playedAt: Date.now(),
-        trackTitle: group.tracks[startIndex]?.title ?? ''
+        trackTitle: track.title || '',
+        trackKey: track.key || '',
+        groupKey: group?.key || '',
+        groupLabel: group?.label || '',
+        trackIndex: index >= 0 ? index : 0
       })
       .then(() => {
         window.dispatchEvent(new Event('happiear:history-changed'))
@@ -628,12 +750,87 @@ function playWork(work: WorkItem, group: TrackGroup, startIndex = 0): void {
   }
 }
 
+/** 恢复上次会话：拉取最新音轨列表，定位到上次的分组与音轨后从上次秒数继续播放 */
+async function resumeRestoredPlayback(): Promise<void> {
+  const s = savedSession.current
+  const work = state.work
+  if (!s || !work?.id) return
+  state.loading = true
+  state.error = ''
+  try {
+    const res = await window.api.tracks.list(work.id)
+    if (!res.ok || !res.data) {
+      state.loading = false
+      state.error = res.message || '恢复播放失败：无法加载音轨列表'
+      return
+    }
+    const groups = res.data.groups
+    let group: TrackGroup | undefined = s.groupKey
+      ? groups.find((g) => g.key === s.groupKey)
+      : undefined
+    let idx = group ? group.tracks.findIndex((t) => t.key === s.trackKey) : -1
+    if (!group || idx < 0) {
+      for (const g of groups) {
+        const i = g.tracks.findIndex((t) => t.key === s.trackKey)
+        if (i >= 0) {
+          group = g
+          idx = i
+          break
+        }
+      }
+    }
+    if (!group) {
+      for (const g of groups) {
+        const i = g.tracks.findIndex((t) => t.title === s.trackTitle)
+        if (i >= 0) {
+          group = g
+          idx = i
+          break
+        }
+      }
+    }
+    if (!group) {
+      group = groups[0]
+      idx = 0
+    }
+    if (!group || group.tracks.length === 0) {
+      state.loading = false
+      state.error = '恢复播放失败：该作品没有可播放的音轨'
+      return
+    }
+    if (idx < 0) idx = 0
+    const resume = Math.max(0, s.position || 0)
+    state.work = work
+    state.group = group
+    state.queue = group.tracks
+    playAt(idx, true, resume)
+  } catch (e) {
+    state.loading = false
+    state.error = e instanceof Error ? e.message : String(e)
+  }
+}
+
+/** 播放某个作品的某个音轨分组，从 startIndex 开始 */
+function playWork(work: WorkItem, group: TrackGroup, startIndex = 0): void {
+  shufflePlayed.clear()
+  state.work = work
+  state.group = group
+  state.queue = group.tracks
+  notePlayStat(work)
+  playAt(startIndex, true)
+}
+
 function playTrack(trackIndex: number): void {
   playAt(trackIndex, true)
 }
 
 function togglePlay(): void {
   if (!state.current) return
+  // 启动恢复的会话尚未加载真实音轨：首次点播放时拉取最新音轨并续播
+  if (state.restored) {
+    void resumeRestoredPlayback()
+    return
+  }
   const el = ensureAudio()
   if (el.paused) {
     state.error = ''
@@ -889,6 +1086,30 @@ export function getSavedProgress(workId: string, trackKey: string): number {
   return item && typeof item.position === 'number' ? item.position : 0
 }
 
+/** 读取某作品上次播放的分组 / 音轨 / 秒数（用于详情页恢复选中分组） */
+export function getSessionForWork(
+  workId: string
+): { groupKey: string; trackKey: string; position: number } | null {
+  if (!workId) return null
+  if (state.work?.id === workId && state.current?.key) {
+    return {
+      groupKey: state.group?.key || '',
+      trackKey: state.current.key,
+      position: state.currentTime || 0
+    }
+  }
+  const s = savedSession.current
+  if (s && s.work.id === workId) {
+    return { groupKey: s.groupKey, trackKey: s.trackKey, position: s.position }
+  }
+  return null
+}
+
+window.addEventListener('beforeunload', () => {
+  const el = audio
+  if (el && state.current && !state.restored) noteProgress(el.currentTime, true)
+})
+
 export function usePlayer() {
   return {
     state,
@@ -896,6 +1117,7 @@ export function usePlayer() {
     playTrack,
     togglePlay,
     getSavedProgress,
+    getSessionForWork,
     next,
     prev,
     seek,

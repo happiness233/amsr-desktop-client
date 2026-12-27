@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import type { HistoryItem, HistoryResult } from '../shared/types'
 
-const MAX_ITEMS = 60
+const MAX_ITEMS = 120
 
 function historyPath(): string {
   return join(app.getPath('userData'), 'history.json')
@@ -33,14 +33,27 @@ export function listHistory(): HistoryResult {
   return { ok: true, message: '', data: readHistory() }
 }
 
+function historyKey(x: HistoryItem): string {
+  const track = typeof x.trackKey === 'string' && x.trackKey ? x.trackKey : (x.trackTitle || '')
+  return `${x.work?.id || ''}::${track}`
+}
+
 export function addHistory(item: HistoryItem): void {
   if (!item || !item.work || !item.work.id) return
-  const items = readHistory().filter((x) => x.work.id !== item.work.id)
-  items.unshift({
+  const entry: HistoryItem = {
     work: item.work,
     playedAt: Number(item.playedAt) || Date.now(),
-    trackTitle: typeof item.trackTitle === 'string' ? item.trackTitle : ''
-  })
+    trackTitle: typeof item.trackTitle === 'string' ? item.trackTitle : '',
+    ...(typeof item.trackKey === 'string' && item.trackKey ? { trackKey: item.trackKey } : {}),
+    ...(typeof item.groupKey === 'string' && item.groupKey ? { groupKey: item.groupKey } : {}),
+    ...(typeof item.groupLabel === 'string' && item.groupLabel ? { groupLabel: item.groupLabel } : {}),
+    ...(item.trackIndex != null && Number.isFinite(Number(item.trackIndex))
+      ? { trackIndex: Number(item.trackIndex) }
+      : {})
+  }
+  const key = historyKey(entry)
+  const items = readHistory().filter((x) => historyKey(x) !== key)
+  items.unshift(entry)
   writeHistory(items.slice(0, MAX_ITEMS))
 }
 

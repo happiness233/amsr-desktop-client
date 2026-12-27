@@ -148,7 +148,17 @@ const recent = ref<HistoryItem[]>([])
 async function loadRecent(): Promise<void> {
   try {
     const res = await window.api.history.list()
-    recent.value = (res.data ?? []).slice(0, 6)
+    // 历史按音轨记录，首页「继续聆听」按作品去重后取最近 6 部
+    const seen = new Set<string>()
+    const list: HistoryItem[] = []
+    for (const it of res.data ?? []) {
+      const id = it.work?.id || ''
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      list.push(it)
+      if (list.length >= 6) break
+    }
+    recent.value = list
   } catch {
     recent.value = []
   }
