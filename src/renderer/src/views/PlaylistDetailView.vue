@@ -87,6 +87,7 @@ async function confirmFavorite(): Promise<void> {
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 
 async function load(targetPage = page.value): Promise<void> {
+  const usedPageSize = pageSize.value
   loading.value = true
   error.value = ''
   clearSelection()
@@ -112,6 +113,7 @@ async function load(targetPage = page.value): Promise<void> {
   } finally {
     loading.value = false
     initialLoaded = true
+    if (usedPageSize !== pageSize.value) scheduleResizeReload(true)
   }
 }
 
@@ -125,8 +127,8 @@ let initialLoaded = false
 
 /** 窗口大小变化导致每页数量变化时，防抖后按新页大小重载当前页 */
 let resizeReloadTimer: ReturnType<typeof setTimeout> | undefined
-function scheduleResizeReload(): void {
-  if (!initialLoaded) return
+function scheduleResizeReload(force = false): void {
+  if (!initialLoaded && !force) return
   if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
   resizeReloadTimer = setTimeout(() => {
     if (loading.value) {
@@ -137,7 +139,7 @@ function scheduleResizeReload(): void {
     void load(next)
   }, 280)
 }
-watch(pageSize, scheduleResizeReload)
+watch(pageSize, () => scheduleResizeReload())
 
 onMounted(() => {
   void load(1)

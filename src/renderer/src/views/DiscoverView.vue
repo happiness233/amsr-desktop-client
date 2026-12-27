@@ -197,6 +197,7 @@ function persistDiscover(): void {
 
 async function loadPage(target: number): Promise<void> {
   if (loading.value) return
+  const usedPageSize = pageSize.value
   const requested = Math.max(1, Math.floor(Number(target)) || 1)
   loading.value = true
   error.value = ''
@@ -242,6 +243,8 @@ async function loadPage(target: number): Promise<void> {
   } finally {
     loading.value = false
     initialLoaded = true
+    // 首次加载期间窗口最大化动画会让 pageSize 变化，此时必须按最终页大小补载一次
+    if (usedPageSize !== pageSize.value) scheduleResizeReload(true)
   }
 }
 
@@ -293,8 +296,8 @@ let initialLoaded = false
 
 /** 窗口大小变化导致每页数量变化时，防抖后按新的页大小重载当前页，自动铺满 */
 let resizeReloadTimer: ReturnType<typeof setTimeout> | undefined
-function scheduleResizeReload(): void {
-  if (!initialLoaded) return
+function scheduleResizeReload(force = false): void {
+  if (!initialLoaded && !force) return
   if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
   resizeReloadTimer = setTimeout(() => {
     if (loading.value) {
@@ -304,7 +307,7 @@ function scheduleResizeReload(): void {
     void loadPage(page.value)
   }, 280)
 }
-watch(pageSize, scheduleResizeReload)
+watch(pageSize, () => scheduleResizeReload())
 
 onMounted(() => {
   void loadPage(savedDiscover.page)
