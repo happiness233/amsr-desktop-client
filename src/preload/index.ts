@@ -52,6 +52,9 @@ const api = {
     login: (param: unknown) => invoke('auth:login', param),
     check: () => invoke('auth:check')
   },
+  hosts: {
+    speed: (hosts: string[]) => invoke('hosts:speed', hosts)
+  },
   works: {
     list: (query: unknown) => invoke('works:list', query),
     sameEdition: (work: unknown, force?: boolean) =>

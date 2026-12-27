@@ -148,6 +148,16 @@ export interface LoginResult extends Result {
 export interface CheckResult extends Result {
   loggedIn: boolean
   user?: UserInfo | null
+  /** Token 过期时间（毫秒时间戳），无法解析时为 null */
+  expiresAt?: number | null
+}
+
+/** 单个服务器节点的测速结果 */
+export interface HostSpeedResult {
+  host: string
+  ok: boolean
+  ms: number
+  message: string
 }
 
 /** 同一作品的语言版本信息（来自接口 language_editions） */
@@ -187,6 +197,16 @@ export interface WorkItem {
   languageEditions: LanguageEdition[]
   /** 当前账号对该作品的评分（1-5），未收藏为 null */
   userRating: number | null
+  /** 作品总时长（秒），部分列表接口直接返回 */
+  duration?: number
+  /** 年龄分级原始文案，如 general / r15 / adult */
+  ageCategory?: string
+  /** 参与评分人数 */
+  rateCount?: number
+  /** 评论数量 */
+  reviewCount?: number
+  /** 在指定播放列表中的加入状态（列表请求带 withPlaylists 时返回） */
+  playlistStatus?: Record<string, boolean>
 }
 
 export interface CategoryItem {
@@ -267,6 +287,8 @@ export interface WorksQuery {
   sort?: 'asc' | 'desc'
   /** 不传时默认 'all' */
   subtitleFilter?: SubtitleFilter
+  /** 需要一并返回加入状态的播放列表 UUID 列表 */
+  withPlaylists?: string[]
 }
 
 export interface WorksListData {

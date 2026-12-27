@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { PlaylistItem, WorkItem } from '../../../shared/types'
+import type { PlaylistItem, SubtitleFilter, WorkItem } from '../../../shared/types'
 import { ICONS } from '../icons'
 import { useSession } from '../composables/useSession'
 import { useWorkSelection } from '../composables/useWorkSelection'
@@ -11,6 +11,8 @@ import PlaylistFormModal from '../components/PlaylistFormModal.vue'
 import SelectionBar from '../components/SelectionBar.vue'
 import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 import WorkFilterPanel from '../components/WorkFilterPanel.vue'
+import PlaylistPickerModal from '../components/PlaylistPickerModal.vue'
+import { usePlaylistMeta } from '../composables/usePlaylistMeta'
 
 const props = defineProps<{ playlist: PlaylistItem }>()
 const emit = defineEmits<{
@@ -35,6 +37,26 @@ const localPrivacy = ref(props.playlist.privacy)
 const works = ref<WorkItem[]>([])
 const workFilter = ref<WorkFilter>(defaultWorkFilter())
 const { list: displayedWorks } = useFilteredWorks(works, workFilter)
+const { playlists: allPlaylists, ensureLoaded, badgeIds, namesForWork } = usePlaylistMeta()
+const pickerOpen = ref(false)
+
+const sorts = [
+  { key: 'release', label: '最新上架', order: 'release', sort: 'desc' },
+  { key: 'dl_count', label: '人气最高', order: 'dl_count', sort: 'desc' },
+  { key: 'rate_average_2dp', label: '评分最高', order: 'rate_average_2dp', sort: 'desc' },
+  { key: 'price', label: '价格', order: 'price', sort: 'asc' },
+  { key: 'nsfw', label: '全年龄优先', order: 'nsfw', sort: 'asc' },
+  { key: 'review_count', label: '评论最多', order: 'review_count', sort: 'desc' },
+  { key: 'random', label: '随机', order: 'random', sort: 'desc' }
+] as const
+type SortKey = (typeof sorts)[number]['key']
+const activeSort = ref<SortKey>('release')
+const subtitleFilters: { key: SubtitleFilter; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'yes', label: '带字幕' },
+  { key: 'no', label: '不带字幕' }
+]
+const activeSubtitle = ref<SubtitleFilter>('all')
 const total = ref(0)
 const page = ref(1)
 const scrollEl = ref<HTMLElement | null>(null)
@@ -75,8 +97,70 @@ const {
   toggleSelectAll,
   exit: exitSelect,
   toggleMode,
-  addToFavorites
+  addToFavorites,
+  batchPlaylist
 } = useWorkSelection()
+
+function selectSort(key: SortKey): void {
+  if (activeSort.value === key) return
+  activeSort.value = key
+  void load(1)
+}
+
+function selectSubtitle(key: SubtitleFilter): void {
+  if (activeSubtitle.value === key) return
+  activeSubtitle.value = key
+  void load(1)
+}
+
+async function confirmBatchPlaylist(ids: string[]): Promise<void> {
+  if (selBusy.value) return
+  const res = await batchPlaylist(ids, works.value, true)
+  pickerOpen.value = false
+  toast(res.message)
+  if (res.ok) await load(1)
+}
+
+/** 歌单内重复作品检查（发现重复时由用户确认后移除） */
+const dedupeBusy = ref(false)
+async function dedupePlaylist(): Promise<void> {
+  if (dedupeBusy.value || isSystem.value) return
+  dedupeBusy.value = true
+  try {
+    const seen = new Set<string>()
+    const dup: string[] = []
+    for (let p = 1; p <= 200; p++) {
+      const res = await window.api.playlist.works(props.playlist.id, {
+        page: p,
+        pageSize: 48,
+        order: 'release',
+        sort: 'desc'
+      })
+      if (!res.ok || !res.data) break
+      for (const w of res.data.works) {
+        const id = String(w.id || '')
+        if (!id) continue
+        if (seen.has(id)) dup.push(id)
+        else seen.add(id)
+      }
+      if (res.data.works.length < 48) break
+      if (res.data.totalCount && p * 48 >= res.data.totalCount) break
+    }
+    const unique = Array.from(new Set(dup))
+    if (unique.length === 0) {
+      toast('没有发现重复作品')
+      return
+    }
+    if (!window.confirm(`检测到 ${unique.length} 个重复作品，确认移除重复项吗？`)) return
+    const res = await window.api.playlist.removeWorks(props.playlist.id, unique)
+    toast(res.ok ? `已移除 ${unique.length} 个重复作品` : res.message || '去重失败')
+    if (res.ok) await load(1)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e))
+  } finally {
+    dedupeBusy.value = false
+  }
+}
 
 async function confirmFavorite(): Promise<void> {
   if (selBusy.value) return
@@ -91,12 +175,16 @@ async function load(targetPage = page.value): Promise<void> {
   loading.value = true
   error.value = ''
   clearSelection()
+  await ensureLoaded()
+  const sortDef = sorts.find((x) => x.key === activeSort.value) ?? sorts[0]
   try {
     const res = await window.api.playlist.works(props.playlist.id, {
       page: targetPage,
       pageSize: pageSize.value,
-      order: 'release',
-      sort: 'desc'
+      order: sortDef.order,
+      sort: sortDef.sort,
+      subtitleFilter: activeSubtitle.value,
+      withPlaylists: badgeIds.value
     })
     if (res.ok && res.data) {
       works.value = res.data.works
@@ -261,12 +349,40 @@ async function removePlaylist(): Promise<void> {
               {{ selectMode ? '退出多选' : '多选收藏' }}
             </button>
             <template v-if="!isSystem">
+              <button type="button" class="btn-ghost" :disabled="dedupeBusy" @click="dedupePlaylist">
+                {{ dedupeBusy ? '检查中…' : '检查重复' }}
+              </button>
               <button type="button" class="btn-ghost" @click="openEdit">编辑</button>
               <button type="button" class="btn-danger" @click="removePlaylist">删除</button>
             </template>
           </div>
         </div>
       </section>
+
+      <div class="pd-tools">
+        <button
+          v-for="s in sorts"
+          :key="s.key"
+          type="button"
+          class="pd-chip"
+          :class="{ active: activeSort === s.key }"
+          @click="selectSort(s.key)"
+        >
+          {{ s.label }}
+        </button>
+        <span class="pd-sep"></span>
+        <span class="pd-prefix">字幕</span>
+        <button
+          v-for="f in subtitleFilters"
+          :key="f.key"
+          type="button"
+          class="pd-chip"
+          :class="{ active: activeSubtitle === f.key }"
+          @click="selectSubtitle(f.key)"
+        >
+          {{ f.label }}
+        </button>
+      </div>
 
       <div class="filter-row">
         <WorkFilterPanel
@@ -284,9 +400,11 @@ async function removePlaylist(): Promise<void> {
         :busy="selBusy"
         :progress-done="selProgress.done"
         :progress-total="selProgress.total"
+        extra-label="复制到其他歌单…"
         @toggle-all="toggleSelectAll(displayedWorks)"
         @clear="clearSelection"
         @confirm="confirmFavorite"
+        @extra="pickerOpen = true"
         @exit="exitSelect"
       />
 
@@ -322,6 +440,7 @@ async function removePlaylist(): Promise<void> {
             v-for="w in displayedWorks"
             :key="w.id || w.rj || w.title"
             :work="w"
+            :playlist-names="namesForWork(w)"
             :selectable="selectMode"
             :selected="selectMode && isSelected(w)"
             :removable="!isSystem && !selectMode"
@@ -347,6 +466,15 @@ async function removePlaylist(): Promise<void> {
       </template>
     </div>
 
+    <PlaylistPickerModal
+      :open="pickerOpen"
+      title="把所选作品复制到歌单"
+      :playlists="allPlaylists"
+      :busy="selBusy"
+      confirm-label="复制到所选歌单"
+      @close="pickerOpen = false"
+      @confirm="confirmBatchPlaylist"
+    />
     <PlaylistFormModal
       :open="showEdit"
       mode="edit"
@@ -693,5 +821,40 @@ async function removePlaylist(): Promise<void> {
   margin-top: 10px;
   display: flex;
   justify-content: flex-end;
+}
+
+.pd-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 0 28px;
+}
+.pd-chip {
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.pd-chip.active {
+  border-color: rgba(138, 180, 255, 0.45);
+  background: rgba(138, 180, 255, 0.16);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.pd-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.1);
+}
+.pd-prefix {
+  font-size: 10.5px;
+  color: var(--text-3);
 }
 </style>

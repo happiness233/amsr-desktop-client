@@ -7,6 +7,7 @@ const state = reactive({
   loggedIn: false,
   checking: false,
   user: null as UserInfo | null,
+  expiresAt: null as number | null,
   message: '',
   nonPrivate: false
 })
@@ -25,6 +26,7 @@ async function refreshSession(): Promise<void> {
     const result = await window.api.auth.check()
     state.loggedIn = result.loggedIn
     state.user = result.user ?? null
+    state.expiresAt = result.expiresAt ?? null
     state.message = result.message
   } catch (e) {
     state.loggedIn = false

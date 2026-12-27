@@ -19,6 +19,33 @@ const caches = reactive<Record<string, CategoryItem[] | undefined>>({})
 const loading = ref(false)
 const error = ref('')
 const keyword = ref('')
+const sortMode = ref<'count' | 'name'>('count')
+const PIN_KEY = 'favCategories'
+function loadPins(): Record<string, string[]> {
+  try {
+    const raw = window.api.ui.getState<Record<string, string[]>>(PIN_KEY)
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  } catch {
+    return {}
+  }
+}
+const pins = ref<Record<string, string[]>>(loadPins())
+function isPinned(item: CategoryItem): boolean {
+  return (pins.value[active.value] ?? []).includes(item.name)
+}
+function togglePin(item: CategoryItem): void {
+  const kind = active.value
+  const list = pins.value[kind] ?? []
+  const next = list.includes(item.name)
+    ? list.filter((x) => x !== item.name)
+    : [item.name, ...list].slice(0, 60)
+  pins.value = { ...pins.value, [kind]: next }
+  try {
+    window.api.ui.setState(PIN_KEY, pins.value)
+  } catch {
+    // 忽略
+  }
+}
 
 const activeTab = computed(() => tabs.find((t) => t.key === active.value) ?? tabs[0])
 
@@ -54,8 +81,18 @@ const filtered = computed<CategoryItem[]>(() => {
   const base = kw
     ? allItems.value.filter((i) => i.name.toLowerCase().includes(kw))
     : allItems.value
-  return base.slice(0, 300)
+  const pinned = new Set(pins.value[active.value] ?? [])
+  const sorted = [...base].sort((a, b) => {
+    const pa = pinned.has(a.name) ? 1 : 0
+    const pb = pinned.has(b.name) ? 1 : 0
+    if (pa !== pb) return pb - pa
+    if (sortMode.value === 'name') return a.name.localeCompare(b.name, 'zh-CN')
+    return b.count - a.count || a.name.localeCompare(b.name, 'zh-CN')
+  })
+  return sorted.slice(0, 300)
 })
+
+const pinnedCount = computed(() => (pins.value[active.value] ?? []).length)
 
 function choose(item: CategoryItem): void {
   emit('search', `${activeTab.value.prefix}${item.name}$`)
@@ -93,6 +130,14 @@ onMounted(() => {
           @click="keyword = ''"
         ></button>
       </div>
+      <button
+        type="button"
+        class="sort-toggle"
+        :title="sortMode === 'count' ? '当前按作品数排序，点击切换按名称' : '当前按名称排序，点击切换按作品数'"
+        @click="sortMode = sortMode === 'count' ? 'name' : 'count'"
+      >
+        {{ sortMode === 'count' ? '按数量' : '按名称' }}
+      </button>
       <button
         type="button"
         class="icon-btn"
@@ -146,20 +191,31 @@ onMounted(() => {
       <!-- 分类列表 -->
       <template v-else>
         <div class="grid">
-          <button
+          <div
             v-for="item in filtered"
             :key="item.id || item.name"
-            type="button"
             class="cat-item"
+            :class="{ pinned: isPinned(item) }"
+            role="button"
+            tabindex="0"
             :title="item.name"
             @click="choose(item)"
+            @keyup.enter="choose(item)"
           >
+            <span
+              class="pin"
+              :class="{ on: isPinned(item) }"
+              :title="isPinned(item) ? '取消置顶' : '置顶为常用'"
+              @click.stop="togglePin(item)"
+              >★</span
+            >
             <span class="cat-name">{{ item.name }}</span>
             <span class="cat-count">{{ item.count }}</span>
-          </button>
+          </div>
         </div>
-        <div v-if="allItems.length > 300" class="limit-hint">
-          共 {{ allItems.length.toLocaleString('zh-CN') }} 项，仅显示前 300 项，输入关键词可缩小范围
+        <div v-if="allItems.length > 300 || pinnedCount > 0" class="limit-hint">
+          <template v-if="allItems.length > 300">共 {{ allItems.length.toLocaleString('zh-CN') }} 项，仅显示前 300 项，输入关键词可缩小范围</template>
+          <template v-if="pinnedCount > 0"> · 已置顶 {{ pinnedCount }} 项（点 ★ 置顶常用项）</template>
         </div>
       </template>
     </div>
@@ -410,5 +466,40 @@ onMounted(() => {
 }
 .btn-primary:hover {
   background: var(--accent-strong);
+}
+
+.sort-toggle {
+  height: 28px;
+  margin-left: auto;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.sort-toggle + .icon-btn {
+  margin-left: 0;
+}
+.cat-item {
+  cursor: pointer;
+}
+.cat-item.pinned {
+  border-color: rgba(255, 190, 100, 0.35);
+  background: rgba(255, 190, 100, 0.06);
+}
+.pin {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  line-height: 1;
+}
+.pin:hover {
+  color: #ffd28a;
+}
+.pin.on {
+  color: #ffbe64;
 }
 </style>

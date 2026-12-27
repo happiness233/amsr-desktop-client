@@ -13,6 +13,9 @@ import AppToast from '../components/AppToast.vue'
 import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 import WorkFilterPanel from '../components/WorkFilterPanel.vue'
 import WorkNoteModal from '../components/WorkNoteModal.vue'
+import PlaylistPickerModal from '../components/PlaylistPickerModal.vue'
+import { usePlaylistMeta } from '../composables/usePlaylistMeta'
+import { editionGroupKey, editionLabels, workEditionLabel } from '../utils/edition'
 
 const emit = defineEmits<{
   (e: 'open', work: WorkItem): void
@@ -80,7 +83,8 @@ const {
   toggleSelectAll,
   exit: exitSelect,
   toggleMode,
-  removeFromFavorites
+  removeFromFavorites,
+  batchPlaylist
 } = useWorkSelection()
 
 function openFav(work: WorkItem): void {
@@ -93,7 +97,11 @@ const sorts = [
   { key: 'oldest', label: '最早收藏', order: 'updated_at', sort: 'asc' },
   { key: 'release', label: '最新上架', order: 'release', sort: 'desc' },
   { key: 'dl_count', label: '人气最高', order: 'dl_count', sort: 'desc' },
-  { key: 'rate_average_2dp', label: '评分最高', order: 'rate_average_2dp', sort: 'desc' }
+  { key: 'rate_average_2dp', label: '评分最高', order: 'rate_average_2dp', sort: 'desc' },
+  { key: 'price', label: '价格', order: 'price', sort: 'asc' },
+  { key: 'nsfw', label: '全年龄优先', order: 'nsfw', sort: 'asc' },
+  { key: 'review_count', label: '评论最多', order: 'review_count', sort: 'desc' },
+  { key: 'random', label: '随机', order: 'random', sort: 'desc' }
 ] as const
 type SortKey = (typeof sorts)[number]['key']
 
@@ -132,6 +140,84 @@ const activeSort = ref<SortKey>(savedFav.sort)
 const works = ref<WorkItem[]>([])
 const workFilter = ref<WorkFilter>(defaultWorkFilter())
 const { list: displayedWorks } = useFilteredWorks(works, workFilter)
+const { playlists: allPlaylists, ensureLoaded, badgeIds, namesForWork } = usePlaylistMeta()
+const pickerOpen = ref(false)
+const groupByEdition = ref(false)
+
+/** 我的评分分布（来自本机评分记录） */
+const ratingDist = computed(() => {
+  const counts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
+  let total = 0
+  for (const w of works.value) {
+    const r = notes.value[w.id]?.rating ?? w.userRating ?? null
+    if (r && r >= 1 && r <= 5) {
+      counts[r] = (counts[r] ?? 0) + 1
+      total++
+    }
+  }
+  return { counts, total }
+})
+
+/** 按同源作品分组（edition_id） */
+const editionGroups = computed(() => {
+  if (!groupByEdition.value) return null
+  const map = new Map<string, WorkItem[]>()
+  for (const w of displayedWorks.value) {
+    const k = editionGroupKey(w)
+    const arr = map.get(k)
+    if (arr) arr.push(w)
+    else map.set(k, [w])
+  }
+  return Array.from(map, ([key, list]) => ({
+    key,
+    list,
+    labels: editionLabels(list),
+    presentLabels: list.map((w) => workEditionLabel(w)).filter(Boolean)
+  }))
+})
+
+/** 为某同源组补齐尚未收藏的其他语言版本 */
+const sameBusy = ref('')
+async function fillSameEditions(groupKey: string, list: WorkItem[]): Promise<void> {
+  if (sameBusy.value) return
+  const seed = list[0]
+  if (!seed?.id) return
+  sameBusy.value = groupKey
+  try {
+    const plain = JSON.parse(JSON.stringify(seed)) as WorkItem
+    const matches = await window.api.works.sameEdition(plain, true)
+    const missing = matches.filter((m) => !m.inFavorites && m.work?.id)
+    let added = 0
+    for (const m of missing) {
+      try {
+        const res = await window.api.favorites.set(m.work.id, 5)
+        if (res.ok) {
+          added++
+        }
+      } catch {
+        // 单个失败继续
+      }
+    }
+    if (added > 0) {
+      showToast(`已补齐 ${added} 个同源语言版本`)
+      await load(page.value)
+    } else {
+      showToast(missing.length === 0 ? '该作品没有可补齐的同源版本' : '补齐失败，请稍后重试')
+    }
+  } catch {
+    showToast('查询同源版本失败')
+  } finally {
+    sameBusy.value = ''
+  }
+}
+
+async function confirmBatchPlaylist(ids: string[]): Promise<void> {
+  if (selBusy.value) return
+  const res = await batchPlaylist(ids, works.value, true)
+  pickerOpen.value = false
+  showToast(res.message)
+  if (res.ok) await load(page.value)
+}
 const total = ref(0)
 const page = ref(savedFav.page)
 const scrollEl = ref<HTMLElement | null>(null)
@@ -172,13 +258,15 @@ async function load(targetPage = page.value): Promise<void> {
   clearSelection()
   const sortDef = sorts.find((s) => s.key === activeSort.value) ?? sorts[0]
   const requested = Math.max(1, Math.floor(Number(targetPage)) || 1)
+  await ensureLoaded()
   try {
     let current = requested
     let res = await window.api.favorites.list({
       page: current,
       pageSize: pageSize.value,
       order: sortDef.order,
-      sort: sortDef.sort
+      sort: sortDef.sort,
+      withPlaylists: badgeIds.value
     })
     // 收藏减少后原页码可能超出范围，自动退回最后一页
     if (res.ok && res.data && res.data.works.length === 0 && res.data.totalCount > 0 && current > 1) {
@@ -189,7 +277,8 @@ async function load(targetPage = page.value): Promise<void> {
           page: current,
           pageSize: pageSize.value,
           order: sortDef.order,
-          sort: sortDef.sort
+          sort: sortDef.sort,
+          withPlaylists: badgeIds.value
         })
       }
     }
@@ -313,6 +402,23 @@ onBeforeUnmount(() => {
         <div class="total">{{ total > 0 && !loading ? `共 ${total.toLocaleString('zh-CN')} 部` : '' }}</div>
       </div>
 
+      <div class="dist-row">
+        <span class="dist-label">本页评分分布</span>
+        <span v-for="n in [5, 4, 3, 2, 1]" :key="n" class="dist-item" :title="`${n} 星 ${ratingDist.counts[n] ?? 0} 部`">
+          ★{{ n }} <b>{{ ratingDist.counts[n] ?? 0 }}</b>
+        </span>
+        <span class="dist-total">{{ ratingDist.total > 0 ? `已评 ${ratingDist.total} 部` : '尚未评分' }}</span>
+        <button
+          type="button"
+          class="edition-toggle"
+          :class="{ on: groupByEdition }"
+          title="按同源语言版本（简 / 繁 / 日 / 韩）归组显示"
+          @click="groupByEdition = !groupByEdition"
+        >
+          同源分组
+        </button>
+      </div>
+
       <div class="filter-row">
         <WorkFilterPanel
           v-model="workFilter"
@@ -332,9 +438,11 @@ onBeforeUnmount(() => {
         action-label="取消收藏"
         busy-label="取消中"
         danger
+        extra-label="加入歌单…"
         @toggle-all="toggleSelectAll(displayedWorks)"
         @clear="clearSelection"
         @confirm="confirmRemove"
+        @extra="pickerOpen = true"
         @exit="exitSelect"
       />
 
@@ -370,12 +478,57 @@ onBeforeUnmount(() => {
         <div class="state-msg">进入任意作品详情页，点击「收藏」即可加入这里。</div>
       </div>
 
+      <template v-else-if="groupByEdition && editionGroups">
+        <section v-for="g in editionGroups" :key="g.key" class="edition-group">
+          <div class="edition-head">
+            <span class="edition-title">
+              同源作品
+              <em v-if="g.list.length > 1">{{ g.list.length }} 个版本</em>
+            </span>
+            <span class="edition-labels">
+              已收：{{ g.presentLabels.join(' / ') || '—' }}
+              <template v-if="g.labels.length > g.presentLabels.length">
+                · 全部版本：{{ g.labels.join(' / ') }}
+              </template>
+            </span>
+            <button
+              type="button"
+              class="fill-btn"
+              :disabled="sameBusy === g.key"
+              @click="fillSameEditions(g.key, g.list)"
+            >
+              {{ sameBusy === g.key ? '检查中…' : '补齐同源版本' }}
+            </button>
+          </div>
+          <div class="grid">
+            <WorkCard
+              v-for="w in g.list"
+              :key="w.id || w.rj || w.title"
+              :work="w"
+              :playlist-names="namesForWork(w)"
+              :selectable="selectMode"
+              :selected="selectMode && isSelected(w)"
+              :note="noteFor(w.id)"
+              @open="openFav"
+              @select="toggleSelect"
+              @note="openNoteEditor"
+            />
+          </div>
+        </section>
+        <div class="pager">
+          <button type="button" class="pager-btn" :disabled="page <= 1" @click="load(page - 1)">上一页</button>
+          <span class="pager-info">第 {{ page }} / {{ pageCount }} 页</span>
+          <button type="button" class="pager-btn" :disabled="page >= pageCount" @click="load(page + 1)">下一页</button>
+        </div>
+      </template>
+
       <template v-else>
         <div class="grid">
           <WorkCard
             v-for="w in displayedWorks"
             :key="w.id || w.rj || w.title"
             :work="w"
+            :playlist-names="namesForWork(w)"
             :selectable="selectMode"
             :selected="selectMode && isSelected(w)"
             :note="noteFor(w.id)"
@@ -400,6 +553,15 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </div>
+    <PlaylistPickerModal
+      :open="pickerOpen"
+      title="把所选收藏加入歌单"
+      :playlists="allPlaylists"
+      :busy="selBusy"
+      confirm-label="加入所选歌单"
+      @close="pickerOpen = false"
+      @confirm="confirmBatchPlaylist"
+    />
     <WorkNoteModal
       :open="noteOpen"
       :work="noteWork"
@@ -684,5 +846,86 @@ onBeforeUnmount(() => {
   margin-top: 10px;
   display: flex;
   justify-content: flex-end;
+}
+
+.dist-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 28px 4px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 11px;
+  color: var(--text-3);
+}
+.dist-label {
+  color: var(--text-2);
+}
+.dist-item b {
+  color: #ffd28a;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dist-total {
+  margin-left: auto;
+}
+.edition-toggle {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.edition-toggle.on {
+  border-color: rgba(138, 180, 255, 0.45);
+  background: rgba(138, 180, 255, 0.12);
+  color: var(--accent-strong);
+}
+.edition-group {
+  margin-top: 16px;
+}
+.edition-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(138, 180, 255, 0.2);
+  background: rgba(138, 180, 255, 0.06);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.edition-title em {
+  font-style: normal;
+  color: var(--text-3);
+  margin-left: 6px;
+}
+.edition-labels {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 11px;
+}
+.fill-btn {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fill-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 </style>

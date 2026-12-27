@@ -15,11 +15,14 @@ const props = withDefaults(
     busyLabel?: string
     /** 危险操作样式（取消收藏等） */
     danger?: boolean
+    /** 附加操作按钮文案（如「加入歌单…」），不传则不显示 */
+    extraLabel?: string
   }>(),
   {
     actionLabel: '加入我的收藏',
     busyLabel: '加入中',
-    danger: false
+    danger: false,
+    extraLabel: ''
   }
 )
 
@@ -27,6 +30,7 @@ const emit = defineEmits<{
   (e: 'toggle-all'): void
   (e: 'clear'): void
   (e: 'confirm'): void
+  (e: 'extra'): void
   (e: 'exit'): void
 }>()
 </script>
@@ -46,6 +50,15 @@ const emit = defineEmits<{
       </button>
       <button type="button" class="sel-btn" :disabled="props.busy || props.count === 0" @click="emit('clear')">
         清空
+      </button>
+      <button
+        v-if="props.extraLabel"
+        type="button"
+        class="sel-btn"
+        :disabled="props.busy || props.count === 0"
+        @click="emit('extra')"
+      >
+        {{ props.extraLabel }}
       </button>
       <button
         type="button"

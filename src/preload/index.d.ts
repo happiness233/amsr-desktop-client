@@ -9,6 +9,7 @@ import type {
   DialogResult,
   HistoryItem,
   HistoryResult,
+  HostSpeedResult,
   IdsResult,
   LocalLibraryResult,
   LocalSubtitlesResult,
@@ -47,6 +48,9 @@ export interface HappiEarApi {
   auth: {
     login(param: LoginParam): Promise<LoginResult>
     check(): Promise<CheckResult>
+  }
+  hosts: {
+    speed(hosts: string[]): Promise<HostSpeedResult[]>
   }
   works: {
     list(query: WorksQuery): Promise<WorksListResult>

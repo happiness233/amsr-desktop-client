@@ -39,7 +39,8 @@ import {
   addAria2Downloads,
   listAria2Tasks,
   controlAria2Task,
-  clearAccountCaches
+  clearAccountCaches,
+  speedTestHosts
 } from './api'
 import { existsSync } from 'fs'
 import { pathToFileURL } from 'url'
@@ -125,6 +126,9 @@ export function registerIpc(): void {
     return res
   })
   ipcMain.handle('auth:check', () => checkLogin())
+  ipcMain.handle('hosts:speed', (_event, hosts: string[]) =>
+    speedTestHosts(Array.isArray(hosts) ? hosts : [])
+  )
   ipcMain.handle('works:list', (_event, query: WorksQuery) => listWorks(query ?? {}))
   ipcMain.handle('playlists:list', () => listPlaylists())
   ipcMain.handle('playlists:work-status', async (_event, workId: string) => {

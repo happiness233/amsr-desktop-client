@@ -11,6 +11,8 @@ import SelectionBar from '../components/SelectionBar.vue'
 import AppToast from '../components/AppToast.vue'
 import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 import WorkFilterPanel from '../components/WorkFilterPanel.vue'
+import PlaylistPickerModal from '../components/PlaylistPickerModal.vue'
+import { usePlaylistMeta } from '../composables/usePlaylistMeta'
 
 const props = defineProps<{ initialQuery?: string }>()
 const emit = defineEmits<{
@@ -20,10 +22,14 @@ const emit = defineEmits<{
 const { state: session } = useSession()
 
 const sorts = [
-  { key: 'release', label: '最新上架' },
-  { key: 'dl_count', label: '人气最高' },
-  { key: 'rate_average_2dp', label: '评分最高' },
-  { key: 'create_date', label: '最近收录' }
+  { key: 'release', label: '最新上架', dir: 'desc' },
+  { key: 'dl_count', label: '人气最高', dir: 'desc' },
+  { key: 'rate_average_2dp', label: '评分最高', dir: 'desc' },
+  { key: 'create_date', label: '最近收录', dir: 'desc' },
+  { key: 'price', label: '价格', dir: 'asc' },
+  { key: 'nsfw', label: '全年龄优先', dir: 'asc' },
+  { key: 'review_count', label: '评论最多', dir: 'desc' },
+  { key: 'random', label: '随机', dir: 'desc' }
 ] as const
 
 const subtitleFilters: { key: SubtitleFilter; label: string }[] = [
@@ -39,7 +45,73 @@ const initialQuery = (props.initialQuery ?? '').trim()
 const keyword = ref(initialQuery)
 const committed = ref(initialQuery)
 const activeSort = ref<SortKey>('release')
+const activeDir = ref<'asc' | 'desc'>('desc')
 const activeSubtitle = ref<SubtitleFilter>('all')
+const { playlists: allPlaylists, ensureLoaded, badgeIds, namesForWork } = usePlaylistMeta()
+const pickerOpen = ref(false)
+/* ---------- 高级搜索 / 搜索记录 ---------- */
+const showAdvanced = ref(false)
+const advTag = ref('')
+const advCircle = ref('')
+const advVa = ref('')
+const HISTORY_KEY = 'searchHistory'
+const SAVED_KEY = 'savedSearches'
+function loadStrList(key: string): string[] {
+  try {
+    const raw = window.api.ui.getState<string[]>(key)
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string' && x.trim()) : []
+  } catch {
+    return []
+  }
+}
+function saveStrList(key: string, list: string[]): void {
+  try {
+    window.api.ui.setState(key, list.slice(0, 20))
+  } catch {
+    // 忽略
+  }
+}
+const searchHistory = ref<string[]>(loadStrList(HISTORY_KEY))
+const savedSearches = ref<string[]>(loadStrList(SAVED_KEY))
+
+function rememberSearch(key: string): void {
+  const k = key.trim()
+  if (!k) return
+  const next = [k, ...searchHistory.value.filter((x) => x !== k)].slice(0, 20)
+  searchHistory.value = next
+  saveStrList(HISTORY_KEY, next)
+}
+function removeHistory(key: string): void {
+  searchHistory.value = searchHistory.value.filter((x) => x !== key)
+  saveStrList(HISTORY_KEY, searchHistory.value)
+}
+function toggleSaved(key?: string): void {
+  const k = (key ?? committed.value).trim()
+  if (!k) return
+  if (savedSearches.value.includes(k)) {
+    savedSearches.value = savedSearches.value.filter((x) => x !== k)
+  } else {
+    savedSearches.value = [k, ...savedSearches.value].slice(0, 20)
+  }
+  saveStrList(SAVED_KEY, savedSearches.value)
+}
+function runKeyword(k: string): void {
+  const key = k.trim()
+  if (!key) return
+  keyword.value = key
+  committed.value = key
+  rememberSearch(key)
+  emit('query', key)
+  void run(1)
+}
+function buildAdvanced(): void {
+  const parts: string[] = []
+  if (advTag.value.trim()) parts.push(`$标签:${advTag.value.trim()}$`)
+  if (advCircle.value.trim()) parts.push(`$社团:${advCircle.value.trim()}$`)
+  if (advVa.value.trim()) parts.push(`$声优:${advVa.value.trim()}$`)
+  if (parts.length === 0) return
+  runKeyword(parts.join(' '))
+}
 const works = ref<WorkItem[]>([])
 const workFilter = ref<WorkFilter>(defaultWorkFilter())
 const { list: displayedWorks } = useFilteredWorks(works, workFilter)
@@ -75,7 +147,8 @@ const {
   toggleSelectAll,
   exit: exitSelect,
   toggleMode,
-  addToFavorites
+  addToFavorites,
+  batchPlaylist
 } = useWorkSelection()
 
 function showToast(msg: string): void {
@@ -96,13 +169,15 @@ async function run(targetPage = 1): Promise<void> {
   loading.value = true
   error.value = ''
   clearSelection()
+  await ensureLoaded()
   try {
     const res = await window.api.search.works(key, {
       page: targetPage,
       pageSize: pageSize.value,
       order: activeSort.value,
-      sort: 'desc',
-      subtitleFilter: activeSubtitle.value
+      sort: activeDir.value,
+      subtitleFilter: activeSubtitle.value,
+      withPlaylists: badgeIds.value
     })
     if (res.ok && res.data) {
       works.value = res.data.works
@@ -133,6 +208,7 @@ function submit(): void {
     return
   }
   committed.value = key
+  rememberSearch(key)
   emit('query', key)
   void run(1)
 }
@@ -150,7 +226,23 @@ function clearInput(): void {
 function selectSort(key: SortKey): void {
   if (activeSort.value === key) return
   activeSort.value = key
+  const def = sorts.find((s) => s.key === key)
+  activeDir.value = def && def.dir === 'asc' ? 'asc' : 'desc'
   if (committed.value) void run(1)
+}
+
+function toggleDir(): void {
+  if (activeSort.value === 'random') return
+  activeDir.value = activeDir.value === 'asc' ? 'desc' : 'asc'
+  if (committed.value) void run(1)
+}
+
+async function confirmBatchPlaylist(ids: string[]): Promise<void> {
+  if (selBusy.value) return
+  const res = await batchPlaylist(ids, works.value, true)
+  pickerOpen.value = false
+  showToast(res.message)
+  if (res.ok && committed.value) await run(page.value)
 }
 
 function selectSubtitle(key: SubtitleFilter): void {
@@ -234,6 +326,15 @@ onBeforeUnmount(() => {
           @click="clearInput"
         ></button>
         <button type="button" class="search-btn" @click="submit">搜索</button>
+        <button
+          type="button"
+          class="adv-toggle"
+          :class="{ on: showAdvanced }"
+          title="按标签 / 社团 / 声优组合搜索"
+          @click="showAdvanced = !showAdvanced"
+        >
+          高级
+        </button>
       </div>
       <span class="status-chip">
         <i :class="{ off: !session.loggedIn }"></i>
@@ -252,6 +353,45 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="scrollEl" class="scroll">
+      <div v-if="showAdvanced" class="adv-panel">
+        <input v-model="advTag" type="text" placeholder="标签，如 ASMR" spellcheck="false" @keyup.enter="buildAdvanced" />
+        <input v-model="advCircle" type="text" placeholder="社团名" spellcheck="false" @keyup.enter="buildAdvanced" />
+        <input v-model="advVa" type="text" placeholder="声优名" spellcheck="false" @keyup.enter="buildAdvanced" />
+        <button type="button" class="adv-go" @click="buildAdvanced">组合搜索</button>
+        <span class="adv-hint">多项组合为同时满足；也可直接在搜索框输入 $标签:xx$ $社团:xx$ $声优:xx$</span>
+      </div>
+
+      <div v-if="savedSearches.length || searchHistory.length" class="quick-row">
+        <template v-if="savedSearches.length">
+          <span class="quick-label">已保存</span>
+          <button
+            v-for="s in savedSearches"
+            :key="'saved-' + s"
+            type="button"
+            class="quick-chip saved"
+            :title="`点击搜索：${s}`"
+            @click="runKeyword(s)"
+          >
+            {{ s }}
+            <span class="quick-x" title="移除" @click.stop="toggleSaved(s)">×</span>
+          </button>
+        </template>
+        <template v-if="searchHistory.length">
+          <span class="quick-label">最近</span>
+          <button
+            v-for="h in searchHistory.slice(0, 8)"
+            :key="'his-' + h"
+            type="button"
+            class="quick-chip"
+            :title="`点击搜索：${h}`"
+            @click="runKeyword(h)"
+          >
+            {{ h }}
+            <span class="quick-x" title="删除记录" @click.stop="removeHistory(h)">×</span>
+          </button>
+        </template>
+      </div>
+
       <div class="page-head">
         <div>
           <h1>搜索</h1>
@@ -262,6 +402,9 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="hasSearched && !loading && !error" class="total">
           {{ total > 0 ? `共 ${total.toLocaleString('zh-CN')} 条` : '' }}
+          <button type="button" class="save-search" @click="toggleSaved()">
+            {{ savedSearches.includes(committed) ? '★ 已保存' : '☆ 保存搜索' }}
+          </button>
         </div>
       </div>
 
@@ -279,6 +422,15 @@ onBeforeUnmount(() => {
           @click="selectSort(s.key)"
         >
           {{ s.label }}
+        </button>
+        <button
+          v-if="activeSort !== 'random'"
+          type="button"
+          class="sort-chip dir-chip"
+          :title="activeDir === 'asc' ? '当前升序，点击切换降序' : '当前降序，点击切换升序'"
+          @click="toggleDir"
+        >
+          {{ activeDir === 'asc' ? '↑ 升序' : '↓ 降序' }}
         </button>
         <span class="sort-divider"></span>
         <span class="sort-prefix">字幕</span>
@@ -310,9 +462,11 @@ onBeforeUnmount(() => {
         :busy="selBusy"
         :progress-done="selProgress.done"
         :progress-total="selProgress.total"
+        extra-label="加入歌单…"
         @toggle-all="toggleSelectAll(displayedWorks)"
         @clear="clearSelection"
         @confirm="confirmFavorite"
+        @extra="pickerOpen = true"
         @exit="exitSelect"
       />
 
@@ -357,6 +511,7 @@ onBeforeUnmount(() => {
             v-for="w in displayedWorks"
             :key="w.id || w.rj || w.title"
             :work="w"
+            :playlist-names="namesForWork(w)"
             :selectable="selectMode"
             :selected="selectMode && isSelected(w)"
             @open="emit('open', $event)"
@@ -380,6 +535,15 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </div>
+    <PlaylistPickerModal
+      :open="pickerOpen"
+      title="把所选作品加入歌单"
+      :playlists="allPlaylists"
+      :busy="selBusy"
+      confirm-label="加入所选歌单"
+      @close="pickerOpen = false"
+      @confirm="confirmBatchPlaylist"
+    />
     <AppToast :text="toastText" />
   </div>
 </template>
@@ -737,5 +901,116 @@ onBeforeUnmount(() => {
   margin-top: 10px;
   display: flex;
   justify-content: flex-end;
+}
+
+.adv-toggle {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.adv-toggle.on {
+  border-color: rgba(138, 180, 255, 0.45);
+  color: var(--accent-strong);
+  background: rgba(138, 180, 255, 0.12);
+}
+.adv-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 28px 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+}
+.adv-panel input {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  min-width: 140px;
+  flex: 0 1 180px;
+}
+.adv-go {
+  height: 30px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.adv-hint {
+  font-size: 10.5px;
+  color: var(--text-3);
+  flex-basis: 100%;
+}
+.quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 28px 2px;
+}
+.quick-label {
+  font-size: 10.5px;
+  color: var(--text-3);
+  margin-right: 2px;
+}
+.quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quick-chip.saved {
+  border-color: rgba(255, 190, 100, 0.35);
+  color: #ffd28a;
+}
+.quick-chip:hover {
+  border-color: rgba(138, 180, 255, 0.4);
+  color: var(--text);
+}
+.quick-x {
+  font-size: 12px;
+  opacity: 0.6;
+}
+.quick-x:hover {
+  opacity: 1;
+  color: #ff9ea2;
+}
+.save-search {
+  margin-left: 10px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 190, 100, 0.3);
+  background: transparent;
+  color: #ffd28a;
+  font-size: 10.5px;
+  cursor: pointer;
 }
 </style>

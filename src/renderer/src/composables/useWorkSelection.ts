@@ -1,5 +1,6 @@
 import { reactive, ref } from 'vue'
 import type { WorkItem } from '../../../shared/types'
+import { setFavoriteRating } from './useWorkNotes'
 
 export interface BatchFavoriteResult {
   ok: boolean
@@ -90,8 +91,10 @@ export function useWorkSelection() {
           failed++
         } else {
           const res = await window.api.favorites.set(w.id, 5)
-          if (res.ok) added++
-          else failed++
+          if (res.ok) {
+            added++
+            setFavoriteRating(w.id, 5)
+          } else failed++
         }
       } catch {
         failed++
@@ -126,8 +129,10 @@ export function useWorkSelection() {
           failed++
         } else {
           const res = await window.api.favorites.set(w.id, null)
-          if (res.ok) removed++
-          else failed++
+          if (res.ok) {
+            removed++
+            setFavoriteRating(w.id, null)
+          } else failed++
         }
       } catch {
         failed++
@@ -145,6 +150,45 @@ export function useWorkSelection() {
     return { ok: failed === 0 && removed > 0, removed, failed, message }
   }
 
+  /** 把已选作品批量加入 / 移出多个播放列表 */
+  async function batchPlaylist(
+    playlistIds: string[],
+    works: WorkItem[],
+    add: boolean
+  ): Promise<{ ok: boolean; done: number; failed: number; message: string }> {
+    const targets = works.filter((w) => selectedIds.value.includes(keyOf(w)) && w.id)
+    const ids = playlistIds.filter(Boolean)
+    if (targets.length === 0) return { ok: false, done: 0, failed: 0, message: '请先选择作品' }
+    if (ids.length === 0) return { ok: false, done: 0, failed: 0, message: '请选择播放列表' }
+    busy.value = true
+    progress.total = ids.length
+    progress.done = 0
+    let done = 0
+    let failed = 0
+    for (const pid of ids) {
+      try {
+        const res = add
+          ? await window.api.playlist.addWorks(pid, targets.map((w) => w.id))
+          : await window.api.playlist.removeWorks(pid, targets.map((w) => w.id))
+        if (res.ok) done++
+        else failed++
+      } catch {
+        failed++
+      }
+      progress.done++
+    }
+    busy.value = false
+    if (done > 0) clear()
+    const verb = add ? '加入' : '移出'
+    const message =
+      failed === 0
+        ? `已将 ${targets.length} 部作品${verb} ${done} 个播放列表`
+        : done > 0
+          ? `已将 ${targets.length} 部作品${verb} ${done} 个播放列表，${failed} 个失败`
+          : `${verb}播放列表失败（${failed} 个）`
+    return { ok: failed === 0 && done > 0, done, failed, message }
+  }
+
   return {
     selectMode,
     selectedIds,
@@ -160,6 +204,7 @@ export function useWorkSelection() {
     exit,
     toggleMode,
     addToFavorites,
-    removeFromFavorites
+    removeFromFavorites,
+    batchPlaylist
   }
 }

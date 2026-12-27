@@ -60,6 +60,29 @@ function reset(): void {
           <option value="unheard">未听过</option>
         </select>
       </label>
+      <label class="fg">
+        <span>我的评分</span>
+        <select :value="modelValue.mine" @change="patch('mine', ($event.target as HTMLSelectElement).value)">
+          <option value="all">全部</option>
+          <option value="5">5 星</option>
+          <option value="4">4 星</option>
+          <option value="3">3 星</option>
+          <option value="2">2 星</option>
+          <option value="1">1 星</option>
+          <option value="unrated">未评分</option>
+        </select>
+      </label>
+      <label class="fg">
+        <span>语言版本</span>
+        <select :value="modelValue.lang" @change="patch('lang', ($event.target as HTMLSelectElement).value)">
+          <option value="all">全部</option>
+          <option value="zh-cn">简体中文</option>
+          <option value="zh-tw">繁体中文</option>
+          <option value="ja">日文</option>
+          <option value="ko">韩文</option>
+          <option value="other">其他</option>
+        </select>
+      </label>
       <button v-if="active" type="button" class="filter-reset" @click="reset">重置</button>
       <span class="filter-hint">筛选当前页结果</span>
     </div>

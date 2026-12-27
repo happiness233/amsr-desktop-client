@@ -11,6 +11,8 @@ import SelectionBar from '../components/SelectionBar.vue'
 import AppToast from '../components/AppToast.vue'
 import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 import WorkFilterPanel from '../components/WorkFilterPanel.vue'
+import PlaylistPickerModal from '../components/PlaylistPickerModal.vue'
+import { usePlaylistMeta } from '../composables/usePlaylistMeta'
 
 const emit = defineEmits<{
   (e: 'navigate', key: string): void
@@ -19,10 +21,14 @@ const emit = defineEmits<{
 const { state } = useSession()
 
 const sorts = [
-  { key: 'release', label: '最新上架', section: '最新作品' },
-  { key: 'dl_count', label: '人气最高', section: '人气最高' },
-  { key: 'rate_average_2dp', label: '评分最高', section: '评分最高' },
-  { key: 'create_date', label: '最近收录', section: '最近收录' }
+  { key: 'release', label: '最新上架', section: '最新作品', dir: 'desc' },
+  { key: 'dl_count', label: '人气最高', section: '人气最高', dir: 'desc' },
+  { key: 'rate_average_2dp', label: '评分最高', section: '评分最高', dir: 'desc' },
+  { key: 'create_date', label: '最近收录', section: '最近收录', dir: 'desc' },
+  { key: 'price', label: '价格', section: '价格', dir: 'asc' },
+  { key: 'nsfw', label: '全年龄优先', section: '全年龄优先', dir: 'asc' },
+  { key: 'review_count', label: '评论最多', section: '评论最多', dir: 'desc' },
+  { key: 'random', label: '随机漫游', section: '随机漫游', dir: 'desc' }
 ] as const
 
 const subtitleFilters: { key: SubtitleFilter; label: string }[] = [
@@ -38,12 +44,13 @@ const DISCOVER_STORAGE_KEY = 'happiear:discoverState'
 
 interface SavedDiscoverState {
   sort: SortKey
+  dir: 'asc' | 'desc'
   subtitle: SubtitleFilter
   page: number
 }
 
 function loadDiscoverState(): SavedDiscoverState {
-  const fallback: SavedDiscoverState = { sort: 'release', subtitle: 'all', page: 1 }
+  const fallback: SavedDiscoverState = { sort: 'release', dir: 'desc', subtitle: 'all', page: 1 }
   let d: Partial<SavedDiscoverState> | null = null
   try {
     const fromMain = window.api.ui.getState<Partial<SavedDiscoverState>>('discover')
@@ -61,14 +68,18 @@ function loadDiscoverState(): SavedDiscoverState {
   }
   if (!d) return fallback
   const sort = sorts.some((s) => s.key === d!.sort) ? (d!.sort as SortKey) : 'release'
+  const dir: 'asc' | 'desc' = d!.dir === 'asc' || d!.dir === 'desc' ? d!.dir : 'desc'
   const subtitle: SubtitleFilter = d!.subtitle === 'yes' || d!.subtitle === 'no' ? d!.subtitle : 'all'
   const p = Math.floor(Number(d!.page))
-  return { sort, subtitle, page: Number.isFinite(p) && p >= 1 ? p : 1 }
+  return { sort, dir, subtitle, page: Number.isFinite(p) && p >= 1 ? p : 1 }
 }
 
 const savedDiscover = loadDiscoverState()
 const activeSort = ref<SortKey>(savedDiscover.sort)
+const activeDir = ref<'asc' | 'desc'>(savedDiscover.dir)
 const activeSubtitle = ref<SubtitleFilter>(savedDiscover.subtitle)
+const { playlists: allPlaylists, ensureLoaded, badgeIds, namesForWork } = usePlaylistMeta()
+const pickerOpen = ref(false)
 const works = ref<WorkItem[]>([])
 const workFilter = ref<WorkFilter>(defaultWorkFilter())
 const { list: displayedWorks } = useFilteredWorks(works, workFilter)
@@ -103,7 +114,8 @@ const {
   toggleSelectAll,
   exit: exitSelect,
   toggleMode,
-  addToFavorites
+  addToFavorites,
+  batchPlaylist
 } = useWorkSelection()
 
 function showToast(msg: string): void {
@@ -114,9 +126,21 @@ function showToast(msg: string): void {
   }, 2600)
 }
 
-const sectionTitle = computed(
-  () => sorts.find((s) => s.key === activeSort.value)?.section ?? '最新作品'
-)
+const sectionTitle = computed(() => {
+  const base = sorts.find((s) => s.key === activeSort.value)?.section ?? '最新作品'
+  if (activeSort.value === 'random') return base
+  const arrow = activeDir.value === 'asc' ? '↑' : '↓'
+  if (['price', 'nsfw'].includes(activeSort.value)) {
+    return activeDir.value === 'asc' && activeSort.value === 'price'
+      ? '价格从低到高'
+      : activeDir.value === 'desc' && activeSort.value === 'price'
+        ? '价格从高到低'
+        : activeDir.value === 'asc'
+          ? '全年龄优先'
+          : '成人向优先'
+  }
+  return `${base} ${arrow}`
+})
 
 /** 首页「继续聆听」：最近播放过的 6 部作品 */
 const recent = ref<HistoryItem[]>([])
@@ -180,6 +204,7 @@ async function load(): Promise<void> {
 function persistDiscover(): void {
   const payload: SavedDiscoverState = {
     sort: activeSort.value,
+    dir: activeDir.value,
     subtitle: activeSubtitle.value,
     page: page.value
   }
@@ -203,14 +228,16 @@ async function loadPage(target: number): Promise<void> {
   error.value = ''
   clearSelection()
   if (scrollEl.value) scrollEl.value.scrollTop = 0
+  await ensureLoaded()
   try {
     let current = requested
     let res = await window.api.works.list({
       page: current,
       pageSize: pageSize.value,
       order: activeSort.value,
-      sort: 'desc',
-      subtitleFilter: activeSubtitle.value
+      sort: activeDir.value,
+      subtitleFilter: activeSubtitle.value,
+      withPlaylists: badgeIds.value
     })
     // 页码超出范围（筛选变化等）时自动回到最后一页
     if (res.ok && res.data && res.data.works.length === 0 && res.data.totalCount > 0 && current > 1) {
@@ -221,8 +248,9 @@ async function loadPage(target: number): Promise<void> {
           page: current,
           pageSize: pageSize.value,
           order: activeSort.value,
-          sort: 'desc',
-          subtitleFilter: activeSubtitle.value
+          sort: activeDir.value,
+          subtitleFilter: activeSubtitle.value,
+          withPlaylists: badgeIds.value
         })
       }
     }
@@ -276,7 +304,23 @@ function submitJump(): void {
 function selectSort(key: SortKey): void {
   if (activeSort.value === key) return
   activeSort.value = key
+  const def = sorts.find((s) => s.key === key)
+  activeDir.value = def && def.dir === 'asc' ? 'asc' : 'desc'
   void load()
+}
+
+function toggleDir(): void {
+  if (activeSort.value === 'random') return
+  activeDir.value = activeDir.value === 'asc' ? 'desc' : 'asc'
+  void load()
+}
+
+async function confirmBatchPlaylist(ids: string[]): Promise<void> {
+  if (selBusy.value) return
+  const res = await batchPlaylist(ids, works.value, true)
+  pickerOpen.value = false
+  showToast(res.message)
+  if (res.ok) await loadPage(page.value)
 }
 
 function selectSubtitle(key: SubtitleFilter): void {
@@ -404,6 +448,15 @@ onBeforeUnmount(() => {
         >
           {{ s.label }}
         </button>
+        <button
+          v-if="activeSort !== 'random'"
+          type="button"
+          class="chip dir-chip"
+          :title="activeDir === 'asc' ? '当前升序，点击切换降序' : '当前降序，点击切换升序'"
+          @click="toggleDir"
+        >
+          {{ activeDir === 'asc' ? '↑ 升序' : '↓ 降序' }}
+        </button>
         <span class="chips-divider"></span>
         <span class="chips-prefix">字幕</span>
         <button
@@ -442,9 +495,11 @@ onBeforeUnmount(() => {
         :busy="selBusy"
         :progress-done="selProgress.done"
         :progress-total="selProgress.total"
+        extra-label="加入歌单…"
         @toggle-all="toggleSelectAll(displayedWorks)"
         @clear="clearSelection"
         @confirm="confirmFavorite"
+        @extra="pickerOpen = true"
         @exit="exitSelect"
       />
 
@@ -490,6 +545,7 @@ onBeforeUnmount(() => {
           v-for="w in displayedWorks"
           :key="w.id || w.rj || w.title"
           :work="w"
+          :playlist-names="namesForWork(w)"
           :selectable="selectMode"
           :selected="selectMode && isSelected(w)"
           @open="emit('open', $event)"
@@ -560,6 +616,15 @@ onBeforeUnmount(() => {
       </template>
     </div>
     <AppToast :text="toastText" />
+    <PlaylistPickerModal
+      :open="pickerOpen"
+      title="把所选作品加入歌单"
+      :playlists="allPlaylists"
+      :busy="selBusy"
+      confirm-label="加入所选歌单"
+      @close="pickerOpen = false"
+      @confirm="confirmBatchPlaylist"
+    />
   </div>
 </template>
 

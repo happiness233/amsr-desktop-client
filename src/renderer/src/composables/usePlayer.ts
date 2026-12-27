@@ -522,6 +522,26 @@ function playAt(index: number, autoplay = true): void {
   }
 }
 
+/** 手动切换高质 / 低质流（保留当前进度与播放状态） */
+function setQuality(low: boolean): void {
+  const cur = state.current
+  if (!cur) return
+  const target = low ? cur.lowUrl : cur.streamUrl || cur.lowUrl
+  if (!target) return
+  const el = ensureAudio()
+  const at = el.currentTime > 0 ? el.currentTime : state.currentTime
+  const wasPlaying = state.playing
+  state.usingLow = low
+  state.loading = true
+  lastObservedTime = 0
+  waitingRetried = false
+  pendingResume = at > 0 ? at : 0
+  el.src = target
+  el.playbackRate = state.rate
+  el.load()
+  if (wasPlaying) void el.play().catch(() => undefined)
+}
+
 function tryFallback(): boolean {
   const el = audio
   const cur = state.current
@@ -883,6 +903,7 @@ export function usePlayer() {
     toggleMute,
     setRate,
     cycleRate,
+    setQuality,
     setSleepTimer,
     toggleShuffle,
     cycleRepeat

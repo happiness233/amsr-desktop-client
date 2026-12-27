@@ -6,6 +6,7 @@ import { useSession } from '../composables/useSession'
 import { useCopy } from '../composables/useCopy'
 import { useWorkDurations } from '../composables/useWorkDurations'
 import { formatRelease } from '../utils/format'
+import { workEditionLabel } from '../utils/edition'
 
 const props = defineProps<{
   work: WorkItem
@@ -13,6 +14,8 @@ const props = defineProps<{
   selectable?: boolean
   selected?: boolean
   note?: WorkNote | null
+  /** 该作品所在歌单名称列表（列表页传入） */
+  playlistNames?: string[]
 }>()
 const emit = defineEmits<{
   (e: 'open', work: WorkItem): void
@@ -33,6 +36,8 @@ const broken = reactive<Record<string, boolean>>({})
 const releaseText = computed(() => formatRelease(props.work.release))
 const durationKey = computed(() => props.work.id || '')
 const shownDuration = computed(() => durationText(durationKey.value))
+const editionLabel = computed(() => workEditionLabel(props.work))
+const activePlaylists = computed(() => props.playlistNames ?? [])
 
 // 只在卡片进入视口附近时加载时长，避免首屏几十张卡片同时请求音轨接口
 const cardEl = ref<HTMLElement | null>(null)
@@ -129,6 +134,16 @@ function copyVas(e: Event): void {
           >{{ work.rj }}</span
         >
         <span v-if="work.hasSubtitle" class="subs">字幕</span>
+        <span v-if="editionLabel" class="edition-badge" :title="`语言版本：${editionLabel}`">
+          {{ editionLabel }}
+        </span>
+        <span
+          v-if="activePlaylists.length"
+          class="playlist-badge"
+          :title="`已在歌单：${activePlaylists.join(' / ')}`"
+        >
+          歌单 {{ activePlaylists.length }}
+        </span>
         <span class="play" v-html="ICONS.play"></span>
       </template>
       <button
@@ -226,6 +241,35 @@ function copyVas(e: Event): void {
 </template>
 
 <style scoped>
+.edition-badge,
+.playlist-badge {
+  position: absolute;
+  z-index: 2;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 20px;
+  backdrop-filter: blur(8px);
+  white-space: nowrap;
+}
+.edition-badge {
+  left: 8px;
+  bottom: 8px;
+  background: rgba(12, 18, 30, 0.72);
+  border: 1px solid rgba(138, 180, 255, 0.35);
+  color: var(--accent-strong);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.playlist-badge {
+  right: 8px;
+  bottom: 8px;
+  background: rgba(12, 18, 30, 0.72);
+  border: 1px solid rgba(255, 190, 100, 0.35);
+  color: #ffd28a;
+}
 .card {
   min-width: 0;
   cursor: pointer;

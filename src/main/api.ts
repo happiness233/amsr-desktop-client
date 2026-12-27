@@ -21,6 +21,7 @@ import type {
   TrackGroup,
   TracksResult,
   TrackItem,
+  HostSpeedResult,
   UserInfo,
   WorkItem,
   WorksListResult,
@@ -128,6 +129,16 @@ function normalizeWork(raw: Record<string, unknown>): WorkItem {
   const rj =
     asString(raw.source_id) ||
     (raw.id != null ? `RJ${String(raw.id).padStart(8, '0')}` : '')
+  const playlistStatusRaw =
+    raw.playlistStatus && typeof raw.playlistStatus === 'object' && !Array.isArray(raw.playlistStatus)
+      ? (raw.playlistStatus as Record<string, unknown>)
+      : null
+  const playlistStatus: Record<string, boolean> = {}
+  if (playlistStatusRaw) {
+    for (const [k, v] of Object.entries(playlistStatusRaw)) {
+      if (v === true || v === 1 || v === 'true') playlistStatus[k] = true
+    }
+  }
   return {
     id: raw.id != null ? String(raw.id) : '',
     rj,
@@ -145,7 +156,12 @@ function normalizeWork(raw: Record<string, unknown>): WorkItem {
     price: Number(raw.price ?? 0) || 0,
     languageEditions,
     userRating:
-      raw.userRating != null && Number(raw.userRating) > 0 ? Number(raw.userRating) : null
+      raw.userRating != null && Number(raw.userRating) > 0 ? Number(raw.userRating) : null,
+    duration: Number(raw.duration ?? 0) || 0,
+    ageCategory: asString(raw.age_category_string),
+    rateCount: Number(raw.rate_count ?? 0) || 0,
+    reviewCount: Number(raw.review_count ?? 0) || 0,
+    playlistStatus: Object.keys(playlistStatus).length ? playlistStatus : undefined
   }
 }
 
@@ -527,7 +543,7 @@ function worksQueryParams(
   subtitle: '0' | '1' = '0',
   override?: { page?: number; pageSize?: number }
 ): URLSearchParams {
-  return new URLSearchParams({
+  const params = new URLSearchParams({
     order: query.order || 'release',
     sort: query.sort === 'asc' ? 'asc' : 'desc',
     page: String(Math.max(1, Number(override?.page ?? query.page) || 1)),
@@ -535,6 +551,14 @@ function worksQueryParams(
     subtitle,
     includeTranslationWorks: 'true'
   })
+  // 请求同时返回作品在指定歌单中的加入状态（playlistStatus 字段）
+  if (Array.isArray(query.withPlaylists)) {
+    for (const id of query.withPlaylists.slice(0, 12)) {
+      const v = String(id ?? '').trim()
+      if (v) params.append('withPlaylistStatus[]', v)
+    }
+  }
+  return params
 }
 
 function subtitleFilterOf(query: WorksQuery): SubtitleFilter {
@@ -1131,6 +1155,21 @@ export async function login({ host, hosts, name, password }: LoginParam): Promis
   }
 }
 
+/** 解析 JWT 里的 exp（毫秒时间戳），解析失败返回 null */
+export function tokenExpiresAt(token: string): number | null {
+  try {
+    const part = String(token ?? '').split('.')[1]
+    if (!part) return null
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4)
+    const json = JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as { exp?: unknown }
+    const exp = Number(json.exp)
+    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null
+  } catch {
+    return null
+  }
+}
+
 export async function checkLogin(): Promise<CheckResult> {
   const cfg = readConfig()
   if (!normalizeHost(cfg.host) || !cfg.token) {
@@ -1152,13 +1191,58 @@ export async function checkLogin(): Promise<CheckResult> {
     }
     const user = (data?.user ?? null) as UserInfo | null
     const loggedIn = !!user?.loggedIn
+    const expiresAt = tokenExpiresAt(cfg.token)
+    const expired = !!expiresAt && expiresAt <= Date.now()
+    if (loggedIn && expired) {
+      return { ok: false, loggedIn: false, user, expiresAt, message: '登录已过期，请重新登录获取 Token' }
+    }
+    if (loggedIn && expiresAt && expiresAt - Date.now() < 7 * 24 * 3600 * 1000) {
+      const days = Math.max(1, Math.ceil((expiresAt - Date.now()) / (24 * 3600 * 1000)))
+      return { ok: true, loggedIn, user, expiresAt, message: `登录有效（${days} 天后到期）` }
+    }
     return {
       ok: true,
       loggedIn,
       user,
+      expiresAt,
       message: loggedIn ? '登录有效' : '登录已失效，请重新登录获取 Token'
     }
   } catch (e) {
     return { ok: false, loggedIn: false, message: errMessage(e) }
   }
+}
+
+
+/** 依次测试候选服务器地址的响应延迟（以 /api/auth/me 是否可达为准） */
+export async function speedTestHosts(hosts: string[]): Promise<HostSpeedResult[]> {
+  const cfg = readConfig()
+  const candidates = Array.from(
+    new Set(
+      (Array.isArray(hosts) && hosts.length > 0 ? hosts : cfg.apiHosts?.length ? cfg.apiHosts : [cfg.host])
+        .map((h) => normalizeHost(h))
+        .filter(Boolean)
+    )
+  ).slice(0, 20)
+  const results: HostSpeedResult[] = []
+  for (const host of candidates) {
+    const started = Date.now()
+    try {
+      const res = await apiFetch(`${host}/api/auth/me`, {
+        method: 'GET',
+        headers: baseHeaders(cfg.token),
+        signal: AbortSignal.timeout(6000)
+      })
+      const ms = Date.now() - started
+      results.push({
+        host,
+        ok: res.status < 500,
+        ms,
+        message: res.status < 500 ? `HTTP ${res.status}` : `HTTP ${res.status}`
+      })
+    } catch (e) {
+      results.push({ host, ok: false, ms: Date.now() - started, message: errMessage(e) })
+    }
+  }
+  results.sort((a, b) => Number(b.ok) - Number(a.ok) || a.ms - b.ms)
+  return results
 }

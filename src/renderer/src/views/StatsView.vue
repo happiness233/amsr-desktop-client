@@ -4,6 +4,8 @@ import type { WorkItem } from '../../../shared/types'
 import { ICONS } from '../icons'
 import { clearPlayStats, getPlayStats, type PlayStatEntry } from '../composables/usePlayer'
 import { useSession } from '../composables/useSession'
+import { getWorkNotes } from '../composables/useWorkNotes'
+import { langBucket, workEditionLabel } from '../utils/edition'
 
 const { state: session } = useSession()
 const stats = ref<Record<string, PlayStatEntry>>({})
@@ -55,6 +57,101 @@ const months = computed(() => {
 })
 const maxMonth = computed(() => Math.max(1, ...months.value.map((m) => m.count)))
 
+/** 我的评分分布（本机记录） */
+const ratingDist = computed(() => {
+  const notes = getWorkNotes()
+  const counts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
+  let total = 0
+  for (const n of Object.values(notes)) {
+    if (n.rating && n.rating >= 1 && n.rating <= 5) {
+      counts[n.rating] += 1
+      total += 1
+    }
+  }
+  return { counts, total }
+})
+const maxRating = computed(() => Math.max(1, ...Object.values(ratingDist.value.counts)))
+
+/** 字幕覆盖率（按播放过的不同作品） */
+const subtitleStats = computed(() => {
+  const list = entries.value.map((e) => e.work)
+  const withSub = list.filter((w) => w.hasSubtitle).length
+  const total = list.length
+  return { total, withSub, without: total - withSub, ratio: total ? Math.round((withSub / total) * 100) : 0 }
+})
+
+/** 语言版本分布（按播放过的不同作品自身版本） */
+const langStats = computed(() => {
+  const map: Record<string, number> = { 'zh-cn': 0, 'zh-tw': 0, ja: 0, ko: 0, other: 0 }
+  for (const e of entries.value) {
+    const bucket = langBucket(workEditionLabel(e.work))
+    map[bucket] = (map[bucket] ?? 0) + 1
+  }
+  const labels: Record<string, string> = {
+    'zh-cn': '简体中文',
+    'zh-tw': '繁体中文',
+    ja: '日文',
+    ko: '韩文',
+    other: '其他 / 未知'
+  }
+  const max = Math.max(1, ...Object.values(map))
+  return Object.entries(map)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([key, count]) => ({ key, label: labels[key] ?? key, count, pct: (count / max) * 100 }))
+})
+
+/** 价格区间分布 */
+const priceStats = computed(() => {
+  const buckets = [
+    { label: '免费', min: 0, max: 0 },
+    { label: '1–500', min: 1, max: 500 },
+    { label: '501–1000', min: 501, max: 1000 },
+    { label: '1001–2000', min: 1001, max: 2000 },
+    { label: '2001+', min: 2001, max: 1e9 }
+  ]
+  const counts = buckets.map((b) => ({
+    label: b.label,
+    count: entries.value.filter((e) => {
+      const p = Number(e.work.price ?? 0)
+      return p >= b.min && p <= b.max
+    }).length
+  }))
+  const max = Math.max(1, ...counts.map((c) => c.count))
+  return counts.map((c) => ({ ...c, pct: (c.count / max) * 100 }))
+})
+
+/** 发售年份分布（近 8 年） */
+const yearStats = computed(() => {
+  const map = new Map<string, number>()
+  for (const e of entries.value) {
+    const y = String(e.work.release ?? '').slice(0, 4)
+    if (!/^\d{4}$/.test(y)) continue
+    map.set(y, (map.get(y) ?? 0) + 1)
+  }
+  const list = Array.from(map, ([year, count]) => ({ year, count })).sort((a, b) =>
+    a.year.localeCompare(b.year)
+  ).slice(-8)
+  const max = Math.max(1, ...list.map((x) => x.count))
+  return list.map((x) => ({ ...x, pct: (x.count / max) * 100 }))
+})
+
+/** 收藏与已听对比 */
+const favCount = ref(0)
+const favHeard = computed(() => entries.value.filter((e) => favIds.value.includes(String(e.work.id))).length)
+const favIds = ref<string[]>([])
+async function loadFavIds(): Promise<void> {
+  try {
+    const res = await window.api.favorites.ids()
+    if (res.ok && res.data) {
+      favIds.value = res.data
+      favCount.value = res.data.length
+    }
+  } catch {
+    // 忽略
+  }
+}
+
 function display(name: string): string {
   return session.nonPrivate ? '已隐藏' : name
 }
@@ -67,6 +164,7 @@ function clearStats(): void {
 
 onMounted(() => {
   load()
+  void loadFavIds()
   window.addEventListener('happiear:stats-changed', load)
 })
 onBeforeUnmount(() => {
@@ -148,6 +246,54 @@ onBeforeUnmount(() => {
             <span class="rank-count">{{ item.count }} 次</span>
           </div>
           <div v-if="topVas.length === 0" class="empty">暂无声优数据</div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">我的评分分布</div>
+          <div v-for="n in [5, 4, 3, 2, 1]" :key="n" class="month-row">
+            <span class="month">★{{ n }}</span>
+            <div class="bar-wrap"><div class="bar" :style="{ width: ((ratingDist.counts[n] ?? 0) / maxRating) * 100 + '%' }"></div></div>
+            <span class="month-count">{{ ratingDist.counts[n] ?? 0 }}</span>
+          </div>
+          <div v-if="ratingDist.total === 0" class="empty">还没有评分记录，可在收藏页给作品评分</div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">字幕与收藏对比</div>
+          <div class="kv-row"><span>播放过的作品</span><b>{{ subtitleStats.total }}</b></div>
+          <div class="kv-row"><span>其中带字幕</span><b>{{ subtitleStats.withSub }}（{{ subtitleStats.ratio }}%）</b></div>
+          <div class="kv-row"><span>其中无字幕</span><b>{{ subtitleStats.without }}</b></div>
+          <div class="kv-row"><span>我的收藏总数</span><b>{{ favCount }}</b></div>
+          <div class="kv-row"><span>收藏中已听过</span><b>{{ favHeard }}</b></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">语言版本分布</div>
+          <div v-for="l in langStats" :key="l.key" class="month-row">
+            <span class="month">{{ l.label }}</span>
+            <div class="bar-wrap"><div class="bar" :style="{ width: l.pct + '%' }"></div></div>
+            <span class="month-count">{{ l.count }}</span>
+          </div>
+          <div v-if="langStats.length === 0" class="empty">暂无语言版本数据</div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">价格区间分布</div>
+          <div v-for="p in priceStats" :key="p.label" class="month-row">
+            <span class="month">{{ p.label }}</span>
+            <div class="bar-wrap"><div class="bar" :style="{ width: p.pct + '%' }"></div></div>
+            <span class="month-count">{{ p.count }}</span>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">发售年份分布</div>
+          <div v-for="y in yearStats" :key="y.year" class="month-row">
+            <span class="month">{{ y.year }}</span>
+            <div class="bar-wrap"><div class="bar" :style="{ width: y.pct + '%' }"></div></div>
+            <span class="month-count">{{ y.count }}</span>
+          </div>
+          <div v-if="yearStats.length === 0" class="empty">暂无发售日期数据</div>
         </section>
 
         <section class="panel panel-wide">
@@ -342,5 +488,24 @@ onBeforeUnmount(() => {
   .grid {
     grid-template-columns: 1fr;
   }
+}
+
+.kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.kv-row:last-child {
+  border-bottom: 0;
+}
+.kv-row b {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 </style>

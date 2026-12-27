@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { formatShortcut } from '../../../shared/shortcuts'
-import type { ShortcutFailure, ShortcutsConfig } from '../../../shared/types'
+import type { HostSpeedResult, ShortcutFailure, ShortcutsConfig } from '../../../shared/types'
 import { useSession } from '../composables/useSession'
 import { isNetworkError } from '../utils/network'
 import { ICONS } from '../icons'
@@ -568,12 +568,62 @@ async function handleCheck(): Promise<void> {
 }
 
 async function handleClearToken(): Promise<void> {
-  if (!window.confirm('确定清除本机保存的 Token 吗？清除后需要重新登录。')) return
+  if (!window.confirm('确定退出登录并清除本机保存的 Token 吗？清除后需要重新登录。')) return
   notice.value = null
   statusNotice.value = null
   await window.api.settings.save({ token: '' })
   await refreshSession()
-  statusNotice.value = { type: 'ok', text: '已清除本机保存的 Token' }
+  statusNotice.value = { type: 'ok', text: '已退出登录并清除本机 Token' }
+}
+
+/** Token 到期提示：剩余天数小于 7 天时标红提醒 */
+const expireInfo = computed<{ text: string; warn: boolean }>(() => {
+  const ts = state.expiresAt
+  if (!ts) return { text: '', warn: false }
+  const left = ts - Date.now()
+  const days = Math.ceil(left / 86_400_000)
+  if (left <= 0) return { text: 'Token 已过期', warn: true }
+  const date = new Date(ts).toLocaleDateString('zh-CN')
+  return {
+    text: days <= 7 ? `Token 将于 ${date} 到期（剩 ${days} 天），请及时重新登录` : `Token 有效期至 ${date}`,
+    warn: days <= 7
+  }
+})
+
+/* ---------- 多域名节点测速 ---------- */
+const hostSpeed = ref<HostSpeedResult[]>([])
+const speedBusy = ref(false)
+function candidateHosts(): string[] {
+  const raw =
+    hostMode.value === 'multi'
+      ? hostListText.value.split(/[\n,，]+/)
+      : [host.value]
+  return Array.from(new Set(raw.map((x) => x.trim()).filter(Boolean)))
+}
+async function testHosts(): Promise<void> {
+  const list = candidateHosts()
+  if (list.length === 0) return
+  speedBusy.value = true
+  try {
+    hostSpeed.value = await window.api.hosts.speed(list)
+  } catch (e) {
+    notice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  } finally {
+    speedBusy.value = false
+  }
+}
+async function switchHost(h: string): Promise<void> {
+  try {
+    await window.api.settings.save({ host: h })
+    host.value = h
+    await refreshSession()
+    statusNotice.value = {
+      type: state.loggedIn ? 'ok' : 'err',
+      text: state.loggedIn ? `已切换到 ${h}` : `已切换到 ${h}，但登录状态校验失败`
+    }
+  } catch (e) {
+    notice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
 }
 </script>
 
@@ -618,14 +668,20 @@ async function handleClearToken(): Promise<void> {
               </div>
               <div class="st-sub">
                 {{ state.host || '尚未配置服务器地址' }}
+                <template v-if="state.loggedIn && state.user?.name">
+                  · 账号 {{ state.nonPrivate ? '已隐藏' : state.user.name }}
+                </template>
                 <template v-if="state.loggedIn && state.user?.email">
                   · {{ state.nonPrivate ? '邮箱已隐藏' : state.user.email }}
                 </template>
               </div>
+              <div v-if="state.loggedIn && expireInfo.text" class="st-expire" :class="{ warn: expireInfo.warn }">
+                {{ expireInfo.text }}
+              </div>
             </div>
             <div class="status-actions">
               <button type="button" class="btn-ghost" @click="handleCheck">校验当前登录</button>
-              <button type="button" class="btn-danger" @click="handleClearToken">清除 Token</button>
+              <button type="button" class="btn-danger" @click="handleClearToken">退出登录</button>
             </div>
           </div>
         </section>
@@ -675,6 +731,32 @@ async function handleClearToken(): Promise<void> {
                 placeholder="https://api.asmr-300.com&#10;https://api.asmr.one"
               ></textarea>
             </label>
+            <div class="host-speed">
+              <button type="button" class="btn-ghost" :disabled="speedBusy" @click="testHosts">
+                {{ speedBusy ? '测速中…' : '测速并选择节点' }}
+              </button>
+              <span class="hint">按响应延迟排序，点「切换」立刻生效</span>
+            </div>
+            <div v-if="hostSpeed.length" class="speed-list">
+              <div
+                v-for="item in hostSpeed"
+                :key="item.host"
+                class="speed-item"
+                :class="{ current: item.host === state.host, bad: !item.ok }"
+              >
+                <span class="speed-dot"></span>
+                <span class="speed-host">{{ item.host }}</span>
+                <span class="speed-ms">{{ item.ok ? `${item.ms} ms` : item.message }}</span>
+                <button
+                  type="button"
+                  class="speed-use"
+                  :disabled="item.host === state.host"
+                  @click="switchHost(item.host)"
+                >
+                  {{ item.host === state.host ? '当前' : '切换' }}
+                </button>
+              </div>
+            </div>
 
             <div class="row2">
               <label class="field">
@@ -1667,5 +1749,82 @@ async function handleClearToken(): Promise<void> {
 }
 .fail-st {
   color: #ff9ea2;
+}
+
+.st-expire {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.st-expire.warn {
+  color: #ff9ea2;
+}
+.host-speed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+.speed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.speed-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.speed-item.current {
+  border-color: rgba(138, 180, 255, 0.4);
+  background: rgba(138, 180, 255, 0.1);
+}
+.speed-item.bad {
+  border-color: rgba(255, 120, 130, 0.3);
+}
+.speed-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6ee7b7;
+  flex: 0 0 auto;
+}
+.speed-item.bad .speed-dot {
+  background: #ff8a8f;
+}
+.speed-host {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.speed-ms {
+  font-size: 10.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.speed-use {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(138, 180, 255, 0.35);
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.speed-use:disabled {
+  opacity: 0.5;
+  cursor: default;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--text-3);
 }
 </style>

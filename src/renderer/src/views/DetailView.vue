@@ -14,6 +14,7 @@ import { usePlayer } from '../composables/usePlayer'
 import { formatTime } from '../utils/format'
 import { vaMatchesPlaylist } from '../utils/fuzzyMatch'
 import NetworkErrorHint from '../components/NetworkErrorHint.vue'
+import { getFavoriteRating, setFavoriteRating } from '../composables/useWorkNotes'
 
 const props = defineProps<{ work: WorkItem }>()
 const emit = defineEmits<{
@@ -49,6 +50,48 @@ const totalDuration = computed(() => {
   for (const t of tracks.value) total += Number(t.duration ?? 0) || 0
   return total
 })
+
+/* ---------- 音轨筛选 / 排序 / 批量下载 ---------- */
+const trackQuery = ref('')
+const trackKind = ref<'all' | 'audio' | 'video'>('all')
+const trackSub = ref<'all' | 'with' | 'without'>('all')
+const trackSort = ref<'default' | 'durAsc' | 'durDesc' | 'name'>('default')
+
+const trackView = computed(() => {
+  const kw = trackQuery.value.trim().toLowerCase()
+  const list = tracks.value
+    .map((t, i) => ({ t, i }))
+    .filter(({ t }) => {
+      if (kw && !t.title.toLowerCase().includes(kw)) return false
+      if (trackKind.value === 'video' && !t.isVideo) return false
+      if (trackKind.value === 'audio' && t.isVideo) return false
+      if (trackSub.value === 'with' && !t.subtitleUrl) return false
+      if (trackSub.value === 'without' && t.subtitleUrl) return false
+      return true
+    })
+  if (trackSort.value === 'durAsc') list.sort((a, b) => a.t.duration - b.t.duration)
+  else if (trackSort.value === 'durDesc') list.sort((a, b) => b.t.duration - a.t.duration)
+  else if (trackSort.value === 'name') list.sort((a, b) => a.t.title.localeCompare(b.t.title, 'zh-CN'))
+  return list
+})
+
+const downloadableTracks = computed(() =>
+  tracks.value.filter((t) => t.needsDownload && t.downloadUrl)
+)
+const downloadBusy = ref(false)
+async function downloadTracks(): Promise<void> {
+  if (downloadBusy.value || downloadableTracks.value.length === 0) return
+  downloadBusy.value = true
+  try {
+    const urls = downloadableTracks.value.map((t) => t.downloadUrl).filter(Boolean)
+    const res = await window.api.aria2.add(urls)
+    showToast(res.ok ? `已提交 ${urls.length} 个下载任务` : res.message || '提交下载失败')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : String(e))
+  } finally {
+    downloadBusy.value = false
+  }
+}
 
 async function loadTracks(): Promise<void> {
   loading.value = true
@@ -142,16 +185,46 @@ const favOn = ref(false)
 const favKnown = ref(false)
 const favBusy = ref(false)
 const favMsg = ref('')
+const favRating = ref<number | null>(null)
 
 async function toggleFav(): Promise<void> {
   if (favBusy.value || !favKnown.value || !props.work.id) return
   favBusy.value = true
   favMsg.value = ''
   try {
-    const res = await window.api.favorites.set(props.work.id, favOn.value ? null : 5)
+    const nextRating = favOn.value ? null : (favRating.value ?? 5)
+    const res = await window.api.favorites.set(props.work.id, nextRating)
     if (res.ok) {
       favOn.value = !favOn.value
+      favRating.value = favOn.value ? nextRating : null
+      setFavoriteRating(props.work.id, favOn.value ? nextRating : null)
       favMsg.value = res.message
+      if (favOn.value && nextRating && nextRating !== 5) {
+        favMsg.value = `已收藏（${nextRating} 星）`
+      }
+      void loadSameEditions(true)
+    } else {
+      favMsg.value = res.message || '操作失败'
+    }
+  } catch (e) {
+    favMsg.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    favBusy.value = false
+  }
+}
+
+/** 直接点星星：按该星级收藏；已收藏时更新评分 */
+async function rateFav(n: number): Promise<void> {
+  if (favBusy.value || !favKnown.value || !props.work.id) return
+  favBusy.value = true
+  favMsg.value = ''
+  try {
+    const res = await window.api.favorites.set(props.work.id, n)
+    if (res.ok) {
+      favOn.value = true
+      favRating.value = n
+      setFavoriteRating(props.work.id, n)
+      favMsg.value = `已收藏（${n} 星）`
       void loadSameEditions(true)
     } else {
       favMsg.value = res.message || '操作失败'
@@ -446,6 +519,7 @@ async function refreshFavorite(): Promise<void> {
     if (res.ok && res.data) {
       favOn.value = res.data.includes(props.work.id) || (props.work.userRating ?? 0) > 0
       favKnown.value = true
+      favRating.value = getFavoriteRating(props.work.id) ?? (props.work.userRating ?? null)
     }
   } catch {
     // 忽略收藏状态检查失败
@@ -715,6 +789,20 @@ onUnmounted(() => {
               <span class="btn-ico" v-html="ICONS.heart"></span>
               {{ favOn ? '已收藏' : '收藏' }}
             </button>
+            <span v-if="work.id" class="fav-stars" title="按星级收藏 / 更新我的评分">
+              <button
+                v-for="n in 5"
+                :key="n"
+                type="button"
+                class="fav-star"
+                :class="{ on: (favRating ?? 0) >= n }"
+                :disabled="favBusy || !favKnown"
+                :title="`${n} 星`"
+                @click="rateFav(n)"
+              >
+                ★
+              </button>
+            </span>
             <button
               type="button"
               class="btn-fav"
@@ -775,6 +863,16 @@ onUnmounted(() => {
           <div class="tracks-title">
             <h2>音轨</h2>
             <span v-if="!loading && !error" class="tracks-count">{{ tracks.length }} 首</span>
+            <button
+              v-if="!loading && !error && downloadableTracks.length"
+              type="button"
+              class="track-dl-btn"
+              :disabled="downloadBusy"
+              title="把需要下载才能播放的音轨提交到 aria2 / Motrix"
+              @click="downloadTracks"
+            >
+              {{ downloadBusy ? '提交中…' : `下载需下载音轨（${downloadableTracks.length}）` }}
+            </button>
           </div>
           <div v-if="groups.length > 1" class="group-switch">
             <button
@@ -805,10 +903,33 @@ onUnmounted(() => {
           <button type="button" class="btn-retry" @click="loadTracks">重试</button>
         </div>
 
+        <!-- 音轨筛选 -->
+        <div v-else-if="tracks.length > 0" class="track-tools">
+          <input v-model="trackQuery" type="text" placeholder="搜索音轨名…" spellcheck="false" />
+          <div class="tt-group">
+            <button type="button" :class="{ on: trackKind === 'all' }" @click="trackKind = 'all'">全部</button>
+            <button type="button" :class="{ on: trackKind === 'audio' }" @click="trackKind = 'audio'">音频</button>
+            <button type="button" :class="{ on: trackKind === 'video' }" @click="trackKind = 'video'">视频</button>
+          </div>
+          <div class="tt-group">
+            <button type="button" :class="{ on: trackSub === 'all' }" @click="trackSub = 'all'">字幕不限</button>
+            <button type="button" :class="{ on: trackSub === 'with' }" @click="trackSub = 'with'">有字幕</button>
+            <button type="button" :class="{ on: trackSub === 'without' }" @click="trackSub = 'without'">无字幕</button>
+          </div>
+          <select v-model="trackSort" class="tt-sort">
+            <option value="default">默认顺序</option>
+            <option value="durAsc">时长从短到长</option>
+            <option value="durDesc">时长从长到短</option>
+            <option value="name">按名称</option>
+          </select>
+          <span class="tt-count">{{ trackView.length }}/{{ tracks.length }}</span>
+        </div>
+
         <!-- 音轨 -->
-        <div v-else class="rows">
+        <div v-if="!loading && !error" class="rows">
+          <div v-if="trackView.length === 0" class="tt-empty">没有符合筛选条件的音轨</div>
           <button
-            v-for="(t, i) in tracks"
+            v-for="{ t, i } in trackView"
             :key="t.key"
             type="button"
             class="track-row"
@@ -1937,5 +2058,100 @@ onUnmounted(() => {
 }
 .btn-retry:hover {
   background: var(--accent-strong);
+}
+
+.fav-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+.fav-star {
+  width: 22px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.2);
+  font-size: 17px;
+  cursor: pointer;
+  padding: 0;
+}
+.fav-star.on {
+  color: #ffbe64;
+}
+.fav-star:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.track-dl-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 190, 100, 0.35);
+  background: rgba(255, 190, 100, 0.1);
+  color: #ffd28a;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.track-dl-btn:disabled {
+  opacity: 0.5;
+}
+.track-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 18px 10px;
+}
+.track-tools input {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+  width: 170px;
+}
+.tt-group {
+  display: inline-flex;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.tt-group button {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.tt-group button.on {
+  background: rgba(138, 180, 255, 0.18);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.tt-sort {
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(12, 16, 25, 0.8);
+  color: var(--text-2);
+  font-size: 11px;
+  padding: 0 6px;
+  outline: none;
+}
+.tt-count {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.tt-empty {
+  padding: 24px 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-3);
 }
 </style>

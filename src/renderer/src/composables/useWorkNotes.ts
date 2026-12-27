@@ -24,6 +24,30 @@ export function saveWorkNotes(map: WorkNotesMap): void {
   }
 }
 
+/** 收藏 / 取消收藏后同步本机记录的个人评分（null 表示取消） */
+export function setFavoriteRating(id: string, rating: number | null): void {
+  if (!id) return
+  const map = getWorkNotes()
+  const prev = map[id] ?? { text: '', rating: null, updatedAt: 0 }
+  if (rating == null) {
+    if (!prev.text) {
+      delete map[id]
+    } else {
+      prev.rating = null
+      prev.updatedAt = Date.now()
+      map[id] = prev
+    }
+  } else {
+    map[id] = { text: prev.text, rating, updatedAt: Date.now() }
+  }
+  saveWorkNotes(map)
+}
+
+export function getFavoriteRating(id: string): number | null {
+  const r = getWorkNotes()[id]?.rating
+  return typeof r === 'number' && r > 0 ? r : null
+}
+
 export function useWorkNotes() {
   const notes = ref<WorkNotesMap>(getWorkNotes())
 

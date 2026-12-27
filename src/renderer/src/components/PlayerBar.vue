@@ -412,6 +412,17 @@ onBeforeUnmount(() => {
         {{ rateText }}
       </button>
       <button
+        v-if="ps.current && (ps.current.lowUrl || ps.current.streamUrl)"
+        type="button"
+        class="rate-chip quality-chip"
+        :class="{ active: ps.usingLow, no: !ps.current.lowUrl }"
+        :disabled="!ps.current.lowUrl"
+        :title="ps.current.lowUrl ? (ps.usingLow ? '当前低质流，点击切回高质' : '当前高质流，点击切换低质') : '该音轨只有高质流'"
+        @click="player.setQuality(!ps.usingLow)"
+      >
+        {{ ps.usingLow ? '低质' : '高质' }}
+      </button>
+      <button
         ref="sleepBtnEl"
         type="button"
         class="sleep-chip"
