@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { SubtitleFilter, WorkItem } from '../../../shared/types'
 import { ICONS } from '../icons'
 import { useSession } from '../composables/useSession'
@@ -205,6 +205,10 @@ watch(
 
 onMounted(() => {
   if (committed.value) void run(1)
+})
+
+onBeforeUnmount(() => {
+  if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
 })
 </script>
 

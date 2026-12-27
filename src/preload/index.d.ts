@@ -69,7 +69,7 @@ export interface HappiEarApi {
     fileUrl(path: string): Promise<string>
   }
   proxy: {
-    test(mode: 'direct' | 'system' | 'manual'): Promise<Result>
+    test(mode: 'direct' | 'system' | 'manual', manualUrl?: string): Promise<Result>
     probeAuto(): Promise<{
       ok: boolean
       mode: 'direct' | 'system' | 'none'

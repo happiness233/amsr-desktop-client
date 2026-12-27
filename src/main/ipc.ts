@@ -38,7 +38,8 @@ import {
   testAria2,
   addAria2Downloads,
   listAria2Tasks,
-  controlAria2Task
+  controlAria2Task,
+  clearAccountCaches
 } from './api'
 import { existsSync } from 'fs'
 import { pathToFileURL } from 'url'
@@ -97,9 +98,11 @@ export function registerIpc(): void {
       await applyManualProxy()
       await applyDefaultSessionProxy()
     }
-    // 服务器地址或账号变更时自动同步别名：按新账号的有效歌单清理旧映射
+    // 服务器地址或账号变更时清理所有按旧账号缓存的数据，并同步别名
     if (patch && (patch.host !== undefined || patch.token !== undefined)) {
       if (before.host !== next.host || before.token !== next.token) {
+        clearAccountCaches()
+        notifySameEditionChanged()
         try {
           const res = await listPlaylists()
           if (res.ok && res.data) pruneAliases(res.data.playlists.map((p) => p.id))
@@ -110,11 +113,17 @@ export function registerIpc(): void {
     }
     return next
   })
-  ipcMain.handle('proxy:test', async (_event, mode: 'direct' | 'system' | 'manual') =>
-    testProxy(mode ?? 'system')
+  ipcMain.handle(
+    'proxy:test',
+    async (_event, mode: 'direct' | 'system' | 'manual', manualUrl?: string) =>
+      testProxy(mode ?? 'system', manualUrl)
   )
   ipcMain.handle('proxy:probe-auto', () => probeAutoProxy())
-  ipcMain.handle('auth:login', (_event, param: LoginParam) => login(param))
+  ipcMain.handle('auth:login', async (_event, param: LoginParam) => {
+    const res = await login(param)
+    if (res.ok) notifySameEditionChanged()
+    return res
+  })
   ipcMain.handle('auth:check', () => checkLogin())
   ipcMain.handle('works:list', (_event, query: WorksQuery) => listWorks(query ?? {}))
   ipcMain.handle('playlists:list', () => listPlaylists())
@@ -350,8 +359,10 @@ export function registerIpc(): void {
   ipcMain.handle('window:set-mini', (event, mini: boolean) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win) return false
+    // 最大化状态下 setSize 不会生效，必须先解除最大化
+    if (win.isMaximized()) win.unmaximize()
+    win.setMinimumSize(0, 0)
     if (mini) {
-      win.setMinimumSize(0, 0)
       win.setSize(860, 180)
     } else {
       win.setSize(1320, 860)

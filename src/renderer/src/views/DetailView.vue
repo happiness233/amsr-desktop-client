@@ -137,12 +137,14 @@ function copyVa(va: string): void {
 }
 
 /* ---------- 收藏 ---------- */
-const favOn = ref((props.work.userRating ?? 0) > 0)
+// 列表接口不返回 userRating，收藏态一律以 favorites.ids 异步结果为准，避免初值误判
+const favOn = ref(false)
+const favKnown = ref(false)
 const favBusy = ref(false)
 const favMsg = ref('')
 
 async function toggleFav(): Promise<void> {
-  if (favBusy.value || !props.work.id) return
+  if (favBusy.value || !favKnown.value || !props.work.id) return
   favBusy.value = true
   favMsg.value = ''
   try {
@@ -443,6 +445,7 @@ async function refreshFavorite(): Promise<void> {
     const res = await window.api.favorites.ids()
     if (res.ok && res.data) {
       favOn.value = res.data.includes(props.work.id) || (props.work.userRating ?? 0) > 0
+      favKnown.value = true
     }
   } catch {
     // 忽略收藏状态检查失败
@@ -706,7 +709,7 @@ onUnmounted(() => {
               type="button"
               class="btn-fav"
               :class="{ on: favOn }"
-              :disabled="favBusy || !work.id"
+              :disabled="favBusy || !favKnown || !work.id"
               @click="toggleFav"
             >
               <span class="btn-ico" v-html="ICONS.heart"></span>

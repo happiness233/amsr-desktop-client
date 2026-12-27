@@ -20,6 +20,13 @@ watch(
     }
   }
 )
+// 每次开始新的媒体加载时重置「忽略」状态，只屏蔽当前这一次卡顿提醒
+watch(
+  () => ps.loading,
+  (loading) => {
+    if (loading) dismissed.value = false
+  }
+)
 
 /** 自动检测当前代理模式能否连通服务端，给出针对性提示 */
 async function runCheck(): Promise<void> {
@@ -84,7 +91,7 @@ function goSettings(): void {
           </p>
         </div>
         <div class="stuck-foot">
-          <button type="button" class="btn-ghost" @click="close(true)">忽略</button>
+          <button type="button" class="btn-ghost" @click="close(true)">忽略本次</button>
           <button type="button" class="btn-ghost" @click="goSettings">去设置</button>
           <button type="button" class="btn-primary" @click="retry">重试播放</button>
         </div>

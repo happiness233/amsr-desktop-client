@@ -258,6 +258,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener(NOTES_CHANGED_EVENT, loadNotes)
+  if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
 })
 </script>
 

@@ -43,10 +43,14 @@ async function retryOn429<T extends { ok: boolean; message: string }>(
 
 let cache: EditionIndex | null = null
 let building: Promise<EditionIndex> | null = null
+let generation = 0
 
 /** 收藏或播放列表变动后调用，让下次详情页检查读取最新数据 */
 export function invalidateSameEditionCache(): void {
   cache = null
+  generation++
+  // 构建期间发生变更时，旧构建结果不能写入缓存，也不能被后续 force 请求复用
+  building = null
 }
 
 async function mapWithConcurrency<T, R>(
@@ -106,7 +110,8 @@ async function collectPlaylistWorks(): Promise<{ name: string; works: WorkItem[]
 async function buildIndex(force: boolean): Promise<EditionIndex> {
   if (!force && cache && Date.now() - cache.at < TTL_MS) return cache
   if (building) return building
-  building = (async () => {
+  const myGeneration = generation
+  const task = (async () => {
     const [favorites, playlists] = await Promise.all([
       collectFavoriteWorks(),
       collectPlaylistWorks()
@@ -153,13 +158,15 @@ async function buildIndex(force: boolean): Promise<EditionIndex> {
     }
 
     const next: EditionIndex = { at: Date.now(), entries, byEdition, byWorkno }
-    cache = next
+    // 构建期间若发生变更，旧结果作废，不写缓存
+    if (myGeneration === generation) cache = next
     return next
   })()
+  building = task
   try {
-    return await building
+    return await task
   } finally {
-    building = null
+    if (building === task) building = null
   }
 }
 

@@ -242,6 +242,8 @@ async function toggleFavorite(): Promise<void> {
 }
 
 watch(() => ps.work?.id, () => void refreshFavorite(), { immediate: true })
+// 详情页 / 收藏页改动收藏后同步播放条心形按钮
+let offFavChanged: (() => void) | undefined
 
 /* ---------- 播放队列 ---------- */
 const queueOpen = ref(false)
@@ -274,10 +276,12 @@ function onGlobalKey(e: KeyboardEvent): void {
 onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointer)
   document.addEventListener('keydown', onGlobalKey)
+  offFavChanged = window.api.works.onSameEditionChanged(() => void refreshFavorite())
 })
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointer)
   document.removeEventListener('keydown', onGlobalKey)
+  offFavChanged?.()
   if (favTipTimer) clearTimeout(favTipTimer)
 })
 </script>

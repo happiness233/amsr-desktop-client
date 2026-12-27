@@ -34,6 +34,7 @@ app.commandLine.appendSwitch('no-sandbox')
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
+  process.exit(0)
 }
 
 function getWindowIcon(): Electron.NativeImage | undefined {

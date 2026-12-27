@@ -37,6 +37,16 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 onMounted(async () => {
+  // 先注册全部监听，再读初始快照，避免读取失败或异步期间漏掉推送
+  offData = window.api.lyric.onData((p) => {
+    payload.value = p
+  })
+  offState = window.api.lyric.onState((s) => {
+    winState.value = s
+  })
+  offStyle = window.api.lyric.onStyle((s) => {
+    style.value = s
+  })
   try {
     const p = await window.api.lyric.getPayload()
     if (p) payload.value = p
@@ -47,15 +57,6 @@ onMounted(async () => {
   } catch {
     // 忽略初始化失败
   }
-  offData = window.api.lyric.onData((p) => {
-    payload.value = p
-  })
-  offState = window.api.lyric.onState((s) => {
-    winState.value = s
-  })
-  offStyle = window.api.lyric.onStyle((s) => {
-    style.value = s
-  })
 })
 
 onBeforeUnmount(() => {

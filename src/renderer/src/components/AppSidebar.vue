@@ -47,9 +47,10 @@ async function checkUpdate(): Promise<void> {
 }
 
 onMounted(async () => {
+  // 先注册监听，避免初始状态读取失败时后续状态更新全部收不到
+  offUpdaterStatus = window.api.updater.onStatus((s) => Object.assign(updaterStatus, s))
   try {
     Object.assign(updaterStatus, await window.api.updater.status())
-    offUpdaterStatus = window.api.updater.onStatus((s) => Object.assign(updaterStatus, s))
   } catch {
     // 忽略更新状态读取失败
   }

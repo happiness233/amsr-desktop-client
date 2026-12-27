@@ -471,6 +471,7 @@ function playAt(index: number, autoplay = true): void {
   const track = state.queue[i]
   if (!track) return
   state.index = i
+  shufflePlayed.add(i)
   state.current = track
   state.currentTime = 0
   state.duration = track.duration || 0
@@ -560,12 +561,16 @@ function onAudioError(): void {
   }
 }
 
-function randomOtherIndex(): number {
+/** 随机模式下已播放过的下标，用于「不循环」模式播完一轮后停止 */
+let shufflePlayed = new Set<number>()
+
+function randomOtherIndex(exclude: Set<number> = new Set([state.index])): number {
   const len = state.queue.length
   if (len <= 1) return state.index
-  let next = state.index
-  while (next === state.index) next = Math.floor(Math.random() * len)
-  return next
+  const candidates: number[] = []
+  for (let i = 0; i < len; i++) if (!exclude.has(i)) candidates.push(i)
+  if (candidates.length === 0) return state.index
+  return candidates[Math.floor(Math.random() * candidates.length)]
 }
 
 function onEnded(): void {
@@ -580,6 +585,7 @@ function onEnded(): void {
 
 /** 播放某个作品的某个音轨分组，从 startIndex 开始 */
 function playWork(work: WorkItem, group: TrackGroup, startIndex = 0): void {
+  shufflePlayed.clear()
   state.work = work
   state.group = group
   state.queue = group.tracks
@@ -652,7 +658,17 @@ function next(manual = true): void {
     return
   }
   if (state.shuffle) {
-    playAt(randomOtherIndex(), true)
+    if (!manual && state.repeat === 'off') {
+      // 随机 + 不循环：所有曲目各播一次后停止，不再无限随机
+      if (shufflePlayed.size >= state.queue.length) {
+        state.playing = false
+        state.currentTime = 0
+        return
+      }
+      playAt(randomOtherIndex(shufflePlayed), true)
+      return
+    }
+    playAt(randomOtherIndex(new Set([state.index])), true)
     return
   }
   if (last && !manual && state.repeat === 'off') {

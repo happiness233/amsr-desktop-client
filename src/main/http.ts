@@ -41,9 +41,19 @@ export async function setupHttpSessions(): Promise<void> {
 
 /** 把手动代理地址规范化成 Electron 的 proxyRules 字符串 */
 function proxyRulesFromUrl(url: string): string {
-  // 支持 http=socks5= 前缀或纯 host:port，统一成 scheme 部分
-  const rule = url.includes('://') ? url.replace(/^([a-z0-9]+):\/\//i, '$1=') : url
-  return /^(socks5|socks4|http|https)=/i.test(rule) ? `${rule};${rule}` : `http=${rule};https=${rule}`
+  const raw = url.trim()
+  // 已经是 Electron proxyRules 形式则原样保留，避免重复拼前缀
+  if (/^(socks5|socks4|http|https)=/i.test(raw)) return raw
+  const m = /^([a-z0-9]+):\/\/([^/\s]+)/i.exec(raw)
+  if (m) {
+    const scheme = m[1].toLowerCase()
+    const host = m[2]
+    if (scheme === 'socks5' || scheme === 'socks4') return `${scheme}=${host}`
+    // http:// 或 https:// 代理地址都要同时接管 HTTP 与 HTTPS 请求
+    return `http=${host};https=${host}`
+  }
+  // 纯 host:port
+  return `http=${raw};https=${raw}`
 }
 
 /** 当手动代理地址变更时调用；地址为空则手动会话也走直连 */
@@ -246,17 +256,33 @@ export async function probeAutoProxy(): Promise<{
   }
 }
 
-/** 测试指定代理模式下能否访问目标站点，返回可读结果 */
-export async function testProxy(mode: 'direct' | 'system' | 'manual'): Promise<{
+/** 测试指定代理模式下能否访问目标站点；manualUrl 传入时测试未保存的草稿地址 */
+export async function testProxy(
+  mode: 'direct' | 'system' | 'manual',
+  manualUrl?: string
+): Promise<{
   ok: boolean
   message: string
 }> {
   const cfg = readConfig()
   const host = (cfg.host || 'https://api.asmr-300.com').replace(/\/+$/, '')
   try {
-    if (mode === 'manual') await applyManualProxy()
+    let targetSession: Session
+    if (mode === 'manual') {
+      const url = (manualUrl ?? cfg.proxyUrl).trim()
+      if (!url) return { ok: false, message: '请先填写手动代理地址' }
+      // 用一次性内存会话测试，避免测试草稿污染已保存的手动代理会话
+      targetSession = session.fromPartition('happiear-proxy-test', { cache: false })
+      await targetSession.setProxy({
+        mode: 'fixed_servers',
+        proxyRules: proxyRulesFromUrl(url),
+        proxyBypassRules: 'localhost,127.0.0.1,::1'
+      })
+    } else {
+      targetSession = chooseSession(mode)
+    }
     const target = `${host}/api/auth/me`
-    const res = await chooseSession(mode).fetch(target, {
+    const res = await targetSession.fetch(target, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(8000)

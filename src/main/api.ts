@@ -768,6 +768,12 @@ export async function setFavorite(workId: string, rating: number | null): Promis
   }
 }
 
+/** 切换服务器 / 账号时清空所有按账号缓存的数据，避免旧账号状态串到新账号 */
+export function clearAccountCaches(): void {
+  favoriteIdsCache = null
+  noSubtitleCache.clear()
+}
+
 let favoriteIdsCache: { ids: string[]; at: number } | null = null
 
 /** 拉取全部已收藏作品 id（列表接口不返回 userRating，用来自查收藏状态） */
@@ -979,7 +985,7 @@ export async function addAria2Downloads(uris: string[], dir?: string): Promise<R
   )
   if (list.length === 0) return { ok: false, message: '没有可下载的地址' }
   const cfg = readConfig()
-  const saveDir = (dir ?? cfg.downloadDir ?? '').trim()
+  const saveDir = (dir?.trim() || cfg.downloadDir || '').trim()
   const options: Record<string, string> = {}
   if (saveDir) options.dir = saveDir
   const res = await aria2Call('aria2.addUri', [list, options])
@@ -1107,6 +1113,7 @@ export async function login({ host, hosts, name, password }: LoginParam): Promis
       }
       // 成功：把当前生效的域名写入 host，后续所有 API 都用这个域名
       saveConfig({ host: base, token })
+      clearAccountCaches()
       const tried = candidates.length > 1 ? `（已尝试 ${failures.length + 1}/${candidates.length} 个域名）` : ''
       return { ok: true, token, message: `获取 Token 成功${tried}` }
     } catch (e) {

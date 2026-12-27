@@ -78,7 +78,8 @@ const api = {
     fileUrl: (path: string) => invoke('media:file-url', path)
   },
   proxy: {
-    test: (mode: 'direct' | 'system' | 'manual') => invoke('proxy:test', mode),
+    test: (mode: 'direct' | 'system' | 'manual', manualUrl?: string) =>
+      invoke('proxy:test', mode, manualUrl),
     probeAuto: () => invoke('proxy:probe-auto')
   },
   subtitles: {

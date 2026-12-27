@@ -8,6 +8,10 @@ export function useLyricStyle() {
   let offStyle: (() => void) | undefined
 
   onMounted(async () => {
+    offStyle = window.api.lyric.onStyle((s) => {
+      style.color = s.color
+      style.nextColor = s.nextColor
+    })
     try {
       const s = await window.api.lyric.getStyle()
       if (s) {
@@ -17,10 +21,6 @@ export function useLyricStyle() {
     } catch {
       // 忽略
     }
-    offStyle = window.api.lyric.onStyle((s) => {
-      style.color = s.color
-      style.nextColor = s.nextColor
-    })
   })
 
   onBeforeUnmount(() => {

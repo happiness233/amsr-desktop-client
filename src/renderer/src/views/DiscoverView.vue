@@ -316,6 +316,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('happiear:history-changed', onHistoryChanged)
+  if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
 })
 </script>
 

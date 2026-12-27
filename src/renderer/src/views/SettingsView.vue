@@ -356,7 +356,10 @@ async function testProxyMode(mode: 'direct' | 'system' | 'manual'): Promise<void
   proxyBusy.value = true
   proxyNotice.value = { type: 'ok', text: '正在测试连接…' }
   try {
-    const r = await window.api.proxy.test(mode)
+    const r = await window.api.proxy.test(
+      mode,
+      mode === 'manual' ? proxyUrl.value.trim() : undefined
+    )
     proxyNotice.value = { type: r.ok ? 'ok' : 'err', text: r.ok ? r.message : `连接失败：${r.message}` }
   } catch (e) {
     proxyNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }

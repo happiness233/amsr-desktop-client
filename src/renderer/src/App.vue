@@ -635,8 +635,15 @@ async function showUpdateLogIfNeeded(): Promise<void> {
 function onKeydown(e: KeyboardEvent): void {
   const target = e.target as HTMLElement | null
   const typing =
-    !!target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
-  if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    !!target &&
+    (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(target.tagName) ||
+      target.isContentEditable ||
+      !!target.closest('[role="button"], [contenteditable="true"]'))
+  // 弹窗打开时不让全局空格 / 方向键触发播放控制，避免误触按钮或长按连续切换
+  const modalOpen = !!document.querySelector(
+    '[role="dialog"], .add-mask, .stuck-mask, .guide-mask, .update-mask, .mask, .modal-mask, .note-mask'
+  )
+  if (!typing && !modalOpen && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.code === 'Space') {
       e.preventDefault()
       player.togglePlay()
@@ -684,6 +691,8 @@ onMounted(() => {
   offUpdaterStatus = window.api.updater.onStatus(applyUpdaterStatus)
   miniMode.value = !!window.api.ui.getState('miniMode')
   alwaysOnTop.value = !!window.api.ui.getState('alwaysOnTop')
+  // 上次以迷你模式退出时，启动时也要把窗口尺寸同步为迷你尺寸
+  if (miniMode.value) void window.api.window.setMini(true)
   if (alwaysOnTop.value) void window.api.window.setAlwaysOnTop(true)
   void refreshSession()
   void showUpdateLogIfNeeded()

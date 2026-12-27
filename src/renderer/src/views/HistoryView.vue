@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { HistoryItem, WorkItem } from '../../../shared/types'
 import { ICONS } from '../icons'
 import WorkCard from '../components/WorkCard.vue'
@@ -36,6 +36,8 @@ async function clearAll(): Promise<void> {
   if (!window.confirm('确定清空全部播放历史吗？')) return
   await window.api.history.clear()
   await load()
+  // 同步已打开的发现页「最近播放」，避免残留旧数据
+  window.dispatchEvent(new Event('happiear:history-changed'))
 }
 
 function fmtTime(ts: number): string {
@@ -46,7 +48,15 @@ function fmtTime(ts: number): string {
 
 onMounted(() => {
   void load()
+  window.addEventListener('happiear:history-changed', onHistoryChanged)
 })
+onBeforeUnmount(() => {
+  window.removeEventListener('happiear:history-changed', onHistoryChanged)
+})
+
+function onHistoryChanged(): void {
+  void load()
+}
 </script>
 
 <template>

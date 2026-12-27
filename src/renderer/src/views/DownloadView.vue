@@ -175,7 +175,10 @@ function taskProgress(task: Aria2Task): number {
 }
 
 function taskStatus(task: Aria2Task): string {
-  if (task.errorCode) return task.errorMessage || `失败（${task.errorCode}）`
+  // aria2 对成功任务也返回字符串 "0"，必须排除
+  if (task.errorCode && task.errorCode !== '0') {
+    return task.errorMessage || `失败（${task.errorCode}）`
+  }
   if (task.status === 'active') return '下载中'
   if (task.status === 'waiting') return '等待中'
   if (task.status === 'paused') return '已暂停'

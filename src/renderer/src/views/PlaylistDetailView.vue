@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PlaylistItem, WorkItem } from '../../../shared/types'
 import { ICONS } from '../icons'
 import { useSession } from '../composables/useSession'
@@ -143,6 +143,10 @@ watch(pageSize, () => scheduleResizeReload())
 
 onMounted(() => {
   void load(1)
+})
+
+onBeforeUnmount(() => {
+  if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
 })
 
 async function removeWork(work: WorkItem): Promise<void> {
