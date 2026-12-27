@@ -38,6 +38,17 @@ const updaterText = computed(() => {
 
 async function checkUpdate(): Promise<void> {
   try {
+    // 已下载完成时，侧边栏按钮的含义是「重启并安装」，不能再重新检查把下载状态清掉
+    const current = await window.api.updater.status()
+    Object.assign(updaterStatus, current)
+    if (current.downloaded && current.version) {
+      const res = await window.api.updater.install()
+      if (res && !res.ok) {
+        updaterStatus.error = res.message || '启动安装失败'
+        emit('open-update')
+      }
+      return
+    }
     const next = await window.api.updater.check()
     Object.assign(updaterStatus, next)
     if ((next.available || next.downloaded) && next.version) emit('open-update')
@@ -48,7 +59,9 @@ async function checkUpdate(): Promise<void> {
 
 onMounted(async () => {
   // 先注册监听，避免初始状态读取失败时后续状态更新全部收不到
-  offUpdaterStatus = window.api.updater.onStatus((s) => Object.assign(updaterStatus, s))
+  offUpdaterStatus = window.api.updater.onStatus((s) => {
+    Object.assign(updaterStatus, s)
+  })
   try {
     Object.assign(updaterStatus, await window.api.updater.status())
   } catch {

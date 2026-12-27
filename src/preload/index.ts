@@ -60,7 +60,10 @@ const api = {
     sameEdition: (work: unknown, force?: boolean) =>
       invoke('works:same-edition', plainClone(work), !!force),
     onSameEditionChanged: (cb: () => void) => {
-      const listener = (): void => cb()
+      // 丢弃回调返回值：回调若返回 Vue 响应式对象等不可克隆值，会抛错并中断同一事件的后续监听
+      const listener = (): void => {
+        cb()
+      }
       ipcRenderer.on('works:same-edition-changed', listener)
       return () => ipcRenderer.removeListener('works:same-edition-changed', listener)
     }
@@ -155,17 +158,23 @@ const api = {
     resize: (width: number, height: number, persist?: boolean) =>
       invoke('lyric:resize', width, height, persist),
     onStyle: (cb: (style: unknown) => void) => {
-      const listener = (_event: IpcRendererEvent, style: unknown): void => cb(style)
+      const listener = (_event: IpcRendererEvent, style: unknown): void => {
+        cb(style)
+      }
       ipcRenderer.on('lyric:style', listener)
       return () => ipcRenderer.removeListener('lyric:style', listener)
     },
     onData: (cb: (payload: unknown) => void) => {
-      const listener = (_event: IpcRendererEvent, payload: unknown): void => cb(payload)
+      const listener = (_event: IpcRendererEvent, payload: unknown): void => {
+        cb(payload)
+      }
       ipcRenderer.on('lyric:data', listener)
       return () => ipcRenderer.removeListener('lyric:data', listener)
     },
     onState: (cb: (state: unknown) => void) => {
-      const listener = (_event: IpcRendererEvent, state: unknown): void => cb(state)
+      const listener = (_event: IpcRendererEvent, state: unknown): void => {
+        cb(state)
+      }
       ipcRenderer.on('lyric:state', listener)
       return () => ipcRenderer.removeListener('lyric:state', listener)
     }
@@ -195,7 +204,9 @@ const api = {
       }
     },
     onCommand: (cb: (cmd: unknown) => void) => {
-      const listener = (_event: IpcRendererEvent, cmd: unknown): void => cb(cmd)
+      const listener = (_event: IpcRendererEvent, cmd: unknown): void => {
+        cb(cmd)
+      }
       ipcRenderer.on('app:command', listener)
       return () => ipcRenderer.removeListener('app:command', listener)
     }
@@ -208,7 +219,11 @@ const api = {
     skip: (version: string) =>
       invoke('updater:skip', version) as Promise<{ marked: boolean; count: number }>,
     onStatus: (cb: (status: unknown) => void) => {
-      const listener = (_event: IpcRendererEvent, status: unknown): void => cb(status)
+      // 必须丢弃回调返回值：回调若返回响应式 Proxy 等不可克隆对象，
+      // contextBridge 会抛出 An object could not be cloned，并中断同一事件后续监听的派发
+      const listener = (_event: IpcRendererEvent, status: unknown): void => {
+        cb(status)
+      }
       ipcRenderer.on('updater:status', listener)
       return () => ipcRenderer.removeListener('updater:status', listener)
     }

@@ -572,12 +572,22 @@ async function openUpdateDialogFromStatus(): Promise<void> {
 }
 
 async function startUpdateFromDialog(): Promise<void> {
-  // 乐观更新：点一次就立刻显示下载条，不等下载进度事件或返回值
+  if (updateDialog.downloading) return
+  // 乐观更新：点一次就立刻显示下载条，进度由 updater:status 事件持续推送
   updateDialog.error = ''
   updateDialog.downloading = true
   updateDialog.progress = 0
   try {
-    applyUpdaterStatus(await window.api.updater.download())
+    const s = await window.api.updater.download()
+    // 只参考返回值里的终态/错误，不能用旧快照覆盖已到达的实时进度
+    if (s && s.error) {
+      updateDialog.error = s.error
+      updateDialog.downloading = false
+    } else if (s && s.downloaded) {
+      updateDialog.downloading = false
+      updateDialog.downloaded = true
+      updateDialog.progress = 100
+    }
   } catch (e) {
     updateDialog.downloading = false
     updateDialog.error = e instanceof Error ? e.message : String(e)
@@ -603,9 +613,12 @@ async function skipUpdateFromDialog(): Promise<void> {
 
 async function installUpdateFromDialog(): Promise<void> {
   try {
-    await window.api.updater.install()
-  } catch {
-    // 忽略
+    const res = await window.api.updater.install()
+    if (res && !res.ok) {
+      updateDialog.error = res.message || '启动安装失败，请稍后重试'
+    }
+  } catch (e) {
+    updateDialog.error = e instanceof Error ? e.message : String(e)
   }
 }
 

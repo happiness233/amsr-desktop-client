@@ -94,11 +94,16 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
   ipcMain.handle('updater:check', () => checkForUpdate(true))
   ipcMain.handle('updater:download', () => downloadUpdate())
   ipcMain.handle('updater:install', () => {
-    if (!status.downloaded) return
+    if (!status.downloaded) return { ok: false, message: '更新尚未下载完成' }
     const version = status.version || app.getVersion()
     setUiState('updateLogVersion', version)
     setUiState('updateLogNotes', status.releaseNotes)
-    autoUpdater.quitAndInstall(false, true)
+    try {
+      autoUpdater.quitAndInstall(false, true)
+      return { ok: true, message: '' }
+    } catch (e) {
+      return { ok: false, message: e instanceof Error ? e.message : String(e) }
+    }
   })
   ipcMain.handle('updater:skip', (_event, version: string) => {
     if (downloadStarted) {
