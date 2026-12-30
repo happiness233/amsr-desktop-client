@@ -28,7 +28,7 @@ const navItems = [
   { id: 'sec-status', label: '账号状态' },
   { id: 'sec-account', label: '服务器与登录' },
   { id: 'sec-proxy', label: '网络代理' },
-  { id: 'sec-lyric', label: '歌词外观' },
+  { id: 'sec-lyric', label: '歌词设置' },
   { id: 'sec-window', label: '窗口与托盘' },
   { id: 'sec-perf', label: '性能' },
   { id: 'sec-shortcuts', label: '全局快捷键' },
@@ -81,6 +81,7 @@ const lyricColor = ref(DEFAULT_LYRIC_COLOR)
 const lyricNextColor = ref(DEFAULT_LYRIC_NEXT)
 const lyricBgOpacity = ref(58)
 const lyricFontSize = ref(21)
+const lyricAutoShow = ref(true)
 const lyricPresets = [
   { color: '#a9c6ff', next: '#b9c2d0', label: '默认蓝' },
   { color: '#ff9e6e', next: '#d8b9a6', label: '暖橙' },
@@ -255,6 +256,7 @@ async function loadExtraSettings(): Promise<void> {
     lyricNextColor.value = c.lyricNextColor
     lyricBgOpacity.value = c.lyricBgOpacity
     lyricFontSize.value = c.lyricFontSize ?? 21
+    lyricAutoShow.value = c.lyricAutoShow !== false
     shortcuts.togglePlay = c.shortcuts.togglePlay
     shortcuts.prev = c.shortcuts.prev
     shortcuts.next = c.shortcuts.next
@@ -314,8 +316,27 @@ async function saveLyricStyle(): Promise<void> {
       bgOpacity: lyricBgOpacity.value,
       fontSize: lyricFontSize.value
     })
-    lyricNotice.value = { type: 'ok', text: '歌词外观已保存并实时生效' }
+    lyricNotice.value = { type: 'ok', text: '歌词设置已保存并实时生效' }
   } catch (e) {
+    lyricNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+async function toggleLyricAutoShow(): Promise<void> {
+  lyricNotice.value = null
+  const next = !lyricAutoShow.value
+  lyricAutoShow.value = next
+  try {
+    const c = await window.api.settings.save({ lyricAutoShow: next })
+    lyricAutoShow.value = c.lyricAutoShow
+    lyricNotice.value = {
+      type: 'ok',
+      text: c.lyricAutoShow
+        ? '已开启：开始播放时自动显示桌面歌词'
+        : '已关闭：桌面歌词需要手动打开'
+    }
+  } catch (e) {
+    lyricAutoShow.value = !next
     lyricNotice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
   }
 }
@@ -870,12 +891,31 @@ async function switchHost(h: string): Promise<void> {
           <div v-if="proxyNotice" class="notice" :class="proxyNotice.type">{{ proxyNotice.text }}</div>
         </section>
 
-        <!-- 歌词外观 -->
+        <!-- 歌词设置 -->
         <section id="sec-lyric" class="card">
-          <div class="card-title">歌词外观</div>
+          <div class="card-title">歌词设置</div>
           <p class="desc">
             自定义歌词颜色与字号，应用内歌词与桌面歌词同步生效；字号严格固定，不随句子长短或窗口大小变化，长句自动折行。窗口可拖右下角调整大小。
           </p>
+          <div class="switch-row">
+            <div class="switch-txt">
+              <div class="sw-title">点击播放时自动显示桌面歌词</div>
+              <div class="sw-sub">
+                开启后，每次开始播放都会自动弹出桌面歌词；关闭后需通过全局快捷键或托盘菜单手动打开。播放中手动关闭歌词窗口，会在下次开始播放时再自动弹出。
+              </div>
+            </div>
+            <button
+              type="button"
+              class="switch"
+              :class="{ on: lyricAutoShow }"
+              role="switch"
+              :aria-checked="lyricAutoShow"
+              :title="lyricAutoShow ? '当前：播放时自动显示桌面歌词' : '当前：桌面歌词需手动打开'"
+              @click="toggleLyricAutoShow"
+            >
+              <span class="knob"></span>
+            </button>
+          </div>
           <div class="lyric-colors">
             <label class="lyric-color-item">
               <input v-model="lyricColor" type="color" class="color-input" @change="saveLyricStyle" />

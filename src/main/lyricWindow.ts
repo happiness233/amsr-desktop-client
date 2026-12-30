@@ -12,6 +12,8 @@ let lastPayload: DesktopLyricPayload = {
   playing: false
 }
 const lyricState: LyricWindowState = { visible: false, locked: false }
+/** 上一次推送的播放状态，用于识别「开始播放」这一动作 */
+let lastPlaying = false
 
 /** 当前歌词配色（主进程缓存，供新窗口立即拿到） */
 let lyricStyle: LyricStyle = { color: '#a9c6ff', nextColor: '#b9c2d0', bgOpacity: 58, fontSize: 21 }
@@ -152,17 +154,16 @@ function createLyricWindow(): BrowserWindow {
   return win
 }
 
-export function toggleLyricWindow(): LyricWindowState {
-  if (lyricState.visible) {
-    hideLyricWindow()
-    return snapshotState()
-  }
+/** 显示桌面歌词窗口（已显示时保持原状，不切换） */
+export function showLyricWindow(): LyricWindowState {
+  if (lyricState.visible) return snapshotState()
 
   lyricState.visible = true
   lyricState.locked = false
 
   if (!lyricWindow || lyricWindow.isDestroyed()) {
     lyricWindow = createLyricWindow()
+    broadcastState()
   } else {
     lyricWindow.webContents.send('lyric:data', lastPayload)
     lyricWindow.showInactive()
@@ -171,6 +172,14 @@ export function toggleLyricWindow(): LyricWindowState {
     broadcastState()
   }
   return snapshotState()
+}
+
+export function toggleLyricWindow(): LyricWindowState {
+  if (lyricState.visible) {
+    hideLyricWindow()
+    return snapshotState()
+  }
+  return showLyricWindow()
 }
 
 export function hideLyricWindow(): LyricWindowState {
@@ -198,14 +207,20 @@ export function getLyricWindowState(): LyricWindowState {
 }
 
 export function pushLyricPayload(payload: DesktopLyricPayload): void {
+  const wasPlaying = lastPlaying
   lastPayload = {
     current: typeof payload?.current === 'string' ? payload.current : '',
     next: typeof payload?.next === 'string' ? payload.next : '',
     hint: typeof payload?.hint === 'string' ? payload.hint : '',
     playing: payload?.playing === true
   }
+  lastPlaying = lastPayload.playing
   if (lyricWindow && !lyricWindow.isDestroyed()) {
     lyricWindow.webContents.send('lyric:data', lastPayload)
+  }
+  // 仅在「开始播放」这一刻自动弹出；播放中手动关闭后，后续歌词行推送不会再次强行弹出
+  if (lastPlaying && !wasPlaying && readConfig().lyricAutoShow && !lyricState.visible) {
+    showLyricWindow()
   }
 }
 

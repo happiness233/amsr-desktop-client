@@ -77,6 +77,8 @@ export interface AppConfig {
   lyricBgOpacity: number
   /** 桌面歌词字号（px），固定不随窗口缩放，12-48 */
   lyricFontSize: number
+  /** 点击播放时自动显示桌面歌词 */
+  lyricAutoShow: boolean
   /** 全局快捷键 */
   shortcuts: ShortcutsConfig
 }

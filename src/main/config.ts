@@ -67,6 +67,7 @@ const DEFAULT_CONFIG: AppConfig = {
   lyricWindowHeight: 150,
   lyricBgOpacity: 58,
   lyricFontSize: 21,
+  lyricAutoShow: true,
   shortcuts: { ...DEFAULT_SHORTCUTS }
 }
 
@@ -157,6 +158,7 @@ export function readConfig(): AppConfig {
       ),
       lyricBgOpacity: normalizeLyricSize(raw.lyricBgOpacity, DEFAULT_CONFIG.lyricBgOpacity, 0, 100),
       lyricFontSize: normalizeLyricSize(raw.lyricFontSize, DEFAULT_CONFIG.lyricFontSize, 12, 48),
+      lyricAutoShow: raw.lyricAutoShow !== false,
       shortcuts: normalizeShortcuts(raw.shortcuts)
     }
   } catch {
@@ -229,6 +231,7 @@ export function saveConfig(patch: Partial<AppConfig>): AppConfig {
       48
     )
   }
+  if (typeof patch.lyricAutoShow === 'boolean') next.lyricAutoShow = patch.lyricAutoShow
   if (patch.shortcuts && typeof patch.shortcuts === 'object') {
     next.shortcuts = normalizeShortcuts({ ...current.shortcuts, ...patch.shortcuts })
   }
