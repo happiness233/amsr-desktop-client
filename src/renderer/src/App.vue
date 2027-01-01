@@ -518,6 +518,8 @@ interface UpdateDialogState {
   notes: string
   downloading: boolean
   progress: number
+  speed: number
+  stalled: boolean
   downloaded: boolean
   skipCount: number
   error: string
@@ -530,6 +532,8 @@ const updateDialog = reactive<UpdateDialogState>({
   notes: '',
   downloading: false,
   progress: 0,
+  speed: 0,
+  stalled: false,
   downloaded: false,
   skipCount: 0,
   error: ''
@@ -543,6 +547,8 @@ function applyUpdaterStatus(s: UpdaterStatus): void {
   updateDialog.notes = s.releaseNotes || updateDialog.notes
   updateDialog.downloading = s.downloading
   updateDialog.progress = s.progress
+  updateDialog.speed = s.speed || 0
+  updateDialog.stalled = !!s.stalled
   updateDialog.downloaded = s.downloaded
   // 下载失败或超时：显示错误并允许直接重试，不再停在“下载中 0%”
   updateDialog.error = s.error || ''
@@ -562,6 +568,8 @@ async function openUpdateDialogFromStatus(): Promise<void> {
       notes: s.releaseNotes || '',
       downloading: s.downloading,
       progress: s.progress,
+      speed: s.speed || 0,
+      stalled: !!s.stalled,
       downloaded: s.downloaded,
       skipCount,
       error: s.error || ''
@@ -575,11 +583,36 @@ async function startUpdateFromDialog(): Promise<void> {
   if (updateDialog.downloading) return
   // 乐观更新：点一次就立刻显示下载条，进度由 updater:status 事件持续推送
   updateDialog.error = ''
+  updateDialog.stalled = false
+  updateDialog.speed = 0
   updateDialog.downloading = true
   updateDialog.progress = 0
   try {
     const s = await window.api.updater.download()
     // 只参考返回值里的终态/错误，不能用旧快照覆盖已到达的实时进度
+    if (s && s.error) {
+      updateDialog.error = s.error
+      updateDialog.downloading = false
+    } else if (s && s.downloaded) {
+      updateDialog.downloading = false
+      updateDialog.downloaded = true
+      updateDialog.progress = 100
+    }
+  } catch (e) {
+    updateDialog.downloading = false
+    updateDialog.error = e instanceof Error ? e.message : String(e)
+  }
+}
+
+/** 下载失败 / 长时间停滞后的重试：主进程会换一条线路重新下载 */
+async function retryUpdateFromDialog(): Promise<void> {
+  updateDialog.error = ''
+  updateDialog.stalled = false
+  updateDialog.speed = 0
+  updateDialog.downloading = true
+  updateDialog.progress = 0
+  try {
+    const s = await window.api.updater.retry()
     if (s && s.error) {
       updateDialog.error = s.error
       updateDialog.downloading = false
@@ -839,11 +872,14 @@ onBeforeUnmount(() => {
       :notes="updateDialog.notes"
       :downloading="updateDialog.downloading"
       :progress="updateDialog.progress"
+      :speed="updateDialog.speed"
+      :stalled="updateDialog.stalled"
       :downloaded="updateDialog.downloaded"
       :skip-count="updateDialog.skipCount"
       :error="updateDialog.error"
       @close="updateDialog.open = false"
       @update="startUpdateFromDialog"
+      @retry="retryUpdateFromDialog"
       @skip="skipUpdateFromDialog"
       @install="installUpdateFromDialog"
     />

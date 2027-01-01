@@ -215,6 +215,7 @@ const api = {
     status: () => invoke('updater:status'),
     check: () => invoke('updater:check'),
     download: () => invoke('updater:download'),
+    retry: () => invoke('updater:retry'),
     install: () => invoke('updater:install'),
     skip: (version: string) =>
       invoke('updater:skip', version) as Promise<{ marked: boolean; count: number }>,

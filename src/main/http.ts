@@ -115,11 +115,56 @@ export async function applyDefaultSessionProxy(): Promise<void> {
 }
 
 /**
- * 重建 electron-updater 会话的网络状态：关闭长时间运行残留的挂起连接、清缓存并重设代理。
+ * 更新源访问路线：
+ * direct = 先直连（本地网络，不走代理）
+ * proxy = 走配置的代理（手动代理优先，否则系统代理）
+ */
+export type UpdaterRoute = 'direct' | 'proxy'
+
+/** 让 electron-updater 会话按指定路线访问更新源 */
+export async function applyUpdaterRoute(route: UpdaterRoute): Promise<void> {
+  if (!app.isReady()) return
+  const updaterSession = session.fromPartition(UPDATER_PARTITION, { cache: false })
+  const cfg = readConfig()
+  if (route === 'direct') {
+    await updaterSession.setProxy({ mode: 'direct' })
+    return
+  }
+  const manual = cfg.proxyMode === 'manual' && cfg.proxyUrl.trim() !== ''
+  await applyProxyToSession(updaterSession, manual ? 'manual' : 'system', cfg.proxyUrl.trim())
+}
+
+/**
+ * 探测更新源能否直连：先直连请求 latest.yml，超时或网络失败则改走代理。
+ * 直连成功返回 direct，否则返回 proxy（真正失败时由后续检查/下载的重试兜底）。
+ */
+export async function probeUpdaterRoute(feedUrl: string): Promise<UpdaterRoute> {
+  let target = feedUrl
+  try {
+    const base = feedUrl.endsWith('/') ? feedUrl : `${feedUrl}/`
+    target = new URL('latest.yml', base).href
+  } catch {
+    // 地址非法时交给后续校验
+  }
+  try {
+    const res = await getSession(DIRECT_PARTITION).fetch(target, {
+      method: 'GET',
+      headers: { Accept: '*/*' },
+      signal: AbortSignal.timeout(4000)
+    } as RequestInit & { bypassCustomProtocolHandlers?: boolean })
+    if (res.status < 500) return 'direct'
+  } catch {
+    // 直连失败，改走代理
+  }
+  return 'proxy'
+}
+
+/**
+ * 重建 electron-updater 会话的网络状态：关闭长时间运行残留的挂起连接、清缓存并按路线重设代理。
  * 程序长时间开着时，更新器的长连接可能已经僵死，仅重设代理无法恢复；
  * 重建会话等价于「重开软件」对下载链路的效果，无需重启整个应用。
  */
-export async function refreshUpdaterProxy(): Promise<void> {
+export async function refreshUpdaterProxy(route: UpdaterRoute = 'proxy'): Promise<void> {
   if (!app.isReady()) return
   const updaterSession = session.fromPartition(UPDATER_PARTITION, { cache: false })
   try {
@@ -128,8 +173,7 @@ export async function refreshUpdaterProxy(): Promise<void> {
   } catch {
     // 忽略清理失败，继续重设代理
   }
-  const cfg = readConfig()
-  await applyProxyToSession(updaterSession, cfg.proxyMode ?? 'auto', cfg.proxyUrl.trim())
+  await applyUpdaterRoute(route)
 }
 
 function chooseSession(mode: 'direct' | 'system' | 'manual'): Session {

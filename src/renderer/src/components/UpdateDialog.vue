@@ -11,6 +11,10 @@ const props = withDefaults(
     notes: string
     downloading?: boolean
     progress?: number
+    /** 当前下载速度（字节/秒） */
+    speed?: number
+    /** 下载长时间无进度，正在自动切换线路重试 */
+    stalled?: boolean
     downloaded?: boolean
     /** 该版本已点过几次跳过：0 首次，1 表示再点一次就不再推送 */
     skipCount?: number
@@ -19,6 +23,8 @@ const props = withDefaults(
   {
     downloading: false,
     progress: 0,
+    speed: 0,
+    stalled: false,
     downloaded: false,
     skipCount: 0,
     error: ''
@@ -28,6 +34,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'update'): void
+  (e: 'retry'): void
   (e: 'skip'): void
   (e: 'install'): void
 }>()
@@ -41,6 +48,26 @@ const subtitle = computed(() =>
     : `当前版本 ${props.currentVersion || '—'} · 是否现在更新？`
 )
 const notesText = computed(() => props.notes?.trim() || '本次没有记录更新说明。')
+const speedText = computed(() => {
+  const bps = props.speed || 0
+  if (bps <= 0) return ''
+  if (bps >= 1024 * 1024) return `${(bps / 1024 / 1024).toFixed(1)} MB/s`
+  return `${Math.max(1, Math.round(bps / 1024))} KB/s`
+})
+const progressText = computed(() => {
+  if (props.stalled) return `下载停滞 ${props.progress}% · 正在自动重试`
+  return speedText.value ? `下载中 ${props.progress}% · ${speedText.value}` : `下载中 ${props.progress}%`
+})
+const primaryLabel = computed(() => {
+  if (props.stalled) return '重试'
+  if (props.downloading) return '下载中…'
+  if (props.error) return '重试更新'
+  return '立即更新'
+})
+function onPrimary(): void {
+  if (props.stalled || props.error) emit('retry')
+  else emit('update')
+}
 
 function onMaskClick(): void {
   emit('close')
@@ -67,9 +94,13 @@ function onMaskClick(): void {
           <pre class="notes">{{ notesText }}</pre>
         </div>
 
-        <div v-if="mode === 'available' && downloading" class="update-progress">
+        <div v-if="mode === 'available' && downloading" class="update-progress" :class="{ stalled }">
           <div class="update-progress-fill" :style="{ width: `${progress}%` }"></div>
-          <span>下载中 {{ progress }}%</span>
+          <span>{{ progressText }}</span>
+        </div>
+
+        <div v-if="mode === 'available' && stalled" class="update-error update-stall">
+          下载长时间没有进度，正在自动切换网络线路重试；也可以直接点击「重试」
         </div>
 
         <div v-if="mode === 'available' && error && !downloading" class="update-error">
@@ -93,8 +124,8 @@ function onMaskClick(): void {
               <button type="button" class="btn-ghost" @click="emit('skip')">
                 {{ skipCount >= 1 ? '确认跳过（不再提醒）' : '跳过更新' }}
               </button>
-              <button type="button" class="btn-primary" :disabled="downloading" @click="emit('update')">
-                {{ downloading ? '下载中…' : error ? '重试更新' : '立即更新' }}
+              <button type="button" class="btn-primary" :disabled="downloading && !stalled" @click="onPrimary">
+                {{ primaryLabel }}
               </button>
             </div>
           </template>
@@ -233,6 +264,14 @@ function onMaskClick(): void {
   color: #ff8b8b;
   font-size: 12.5px;
   line-height: 1.6;
+}
+.update-stall {
+  border-color: rgba(255, 190, 92, 0.35);
+  background: rgba(255, 190, 92, 0.1);
+  color: #ffc978;
+}
+.update-progress.stalled .update-progress-fill {
+  background: rgba(255, 190, 92, 0.28);
 }
 .update-foot {
   display: flex;

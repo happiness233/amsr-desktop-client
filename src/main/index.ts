@@ -48,8 +48,11 @@ function getWindowIcon(): Electron.NativeImage | undefined {
   return undefined
 }
 
+/** 主窗口引用：更新状态必须只推送给主窗口，不能落到桌面歌词窗口 */
+let mainWindow: BrowserWindow | null = null
+
 function createWindow(): void {
-  const mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1320,
     height: 860,
     minWidth: 1120,
@@ -71,28 +74,32 @@ function createWindow(): void {
       backgroundThrottling: false
     }
   })
+  mainWindow = win
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
+  })
 
-  mainWindow.on('ready-to-show', () => mainWindow.show())
-  setMainWindow(mainWindow)
-  setTrayMainWindow(mainWindow)
+  win.on('ready-to-show', () => win.show())
+  setMainWindow(win)
+  setTrayMainWindow(win)
 
   // 关闭窗口时按设置最小化到托盘（真正退出走托盘菜单或 before-quit）
-  mainWindow.on('close', (event) => {
+  win.on('close', (event) => {
     if (!isAppQuitting() && readConfig().closeToTray) {
       event.preventDefault()
-      mainWindow.hide()
+      win.hide()
     }
   })
 
-  mainWindow.webContents.setWindowOpenHandler((details) => {
+  win.webContents.setWindowOpenHandler((details) => {
     shell.openExternal(details.url)
     return { action: 'deny' }
   })
 
   if (process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    win.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    win.loadFile(join(__dirname, '../renderer/index.html'))
   }
 }
 
@@ -104,7 +111,7 @@ app.whenReady().then(async () => {
   }
   registerIpc()
   createWindow()
-  setupUpdater(() => BrowserWindow.getAllWindows()[0] ?? null)
+  setupUpdater(() => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null))
   createTray()
   const shortcutResult = applyShortcuts()
   if (!shortcutResult.ok) console.warn('[shortcuts]', shortcutResult.message)

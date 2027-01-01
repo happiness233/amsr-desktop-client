@@ -447,6 +447,14 @@ export interface UpdaterStatus {
   version: string | null
   downloading: boolean
   progress: number
+  /** 已下载字节数 */
+  transferred: number
+  /** 总字节数（未知为 0） */
+  total: number
+  /** 当前下载速度（字节/秒） */
+  speed: number
+  /** 下载长时间无进度（正在自动切换线路重试） */
+  stalled: boolean
   downloaded: boolean
   upToDate: boolean
   error: string

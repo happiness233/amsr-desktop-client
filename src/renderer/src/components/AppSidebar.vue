@@ -18,6 +18,10 @@ const updaterStatus = reactive<UpdaterStatus>({
   version: null,
   downloading: false,
   progress: 0,
+  transferred: 0,
+  total: 0,
+  speed: 0,
+  stalled: false,
   downloaded: false,
   upToDate: false,
   error: '',
@@ -29,7 +33,10 @@ const updaterBusy = computed(() => updaterStatus.checking || updaterStatus.downl
 const updaterText = computed(() => {
   if (updaterStatus.error) return '检查失败'
   if (updaterStatus.checking) return '检查中…'
-  if (updaterStatus.downloading) return `下载中 ${updaterStatus.progress}%`
+  if (updaterStatus.downloading)
+    return updaterStatus.stalled
+      ? `下载停滞 ${updaterStatus.progress}%`
+      : `下载中 ${updaterStatus.progress}%`
   if (updaterStatus.downloaded) return `重启并安装 ${updaterStatus.version || ''}`
   if (updaterStatus.available) return `发现新版本 ${updaterStatus.version || ''}`
   if (updaterStatus.upToDate) return '已是最新版'

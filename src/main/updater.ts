@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import { autoUpdater, CancellationToken, type UpdateInfo } from 'electron-updater'
 import type { UpdaterStatus } from '../shared/types'
 import { readConfig } from './config'
-import { refreshUpdaterProxy } from './http'
+import { probeUpdaterRoute, refreshUpdaterProxy, type UpdaterRoute } from './http'
 import { getUiState, setUiState } from './uiState'
 
 const status: UpdaterStatus = {
@@ -11,6 +11,10 @@ const status: UpdaterStatus = {
   version: null,
   downloading: false,
   progress: 0,
+  transferred: 0,
+  total: 0,
+  speed: 0,
+  stalled: false,
   downloaded: false,
   upToDate: false,
   error: '',
@@ -21,46 +25,90 @@ const status: UpdaterStatus = {
 let getWindow: () => BrowserWindow | null = () => null
 /** 本次检查是否由用户手动触发：手动时忽略跳过标记，保证总能看到并更新 */
 let manualCheck = false
-/** 下载看门狗：长时间没有进度事件时取消挂死请求、重建会话并自动重试一次 */
+/** 下载看门狗：长时间没有进度事件时切换线路重试，仍无进度则停下等待用户点重试 */
 let lastProgressAt = 0
 let downloadWatchdog: NodeJS.Timeout | undefined
 let downloadStarted = false
 let activeCancelToken: CancellationToken | null = null
-let retryCount = 0
+let activeDownloadPromise: Promise<unknown> | null = null
+let autoRetried = false
 /** 主动取消/重建会话期间忽略旧请求抛出的错误，避免误报 */
 let suppressError = false
+/** 检查更新期间抑制底层 error 事件，由检查流程统一给出中文提示与回退 */
+let suppressCheckError = false
+/** 当前更新请求使用的路线：先直连，失败再走代理 */
+let updaterRoute: UpdaterRoute = 'proxy'
+/** 下载操作代次：取消/重试后旧操作自行退出，避免并发改写状态或临时文件 */
+let gen = 0
+/** 串行执行下载操作（取消旧流 → 切换线路 → 发起新下载） */
+let opChain: Promise<void> = Promise.resolve()
+let stallBusy = false
 
-function stopDownloadWatchdog(): void {
+/** 无进度超过该时长视为下载停滞 */
+const STALL_TIMEOUT = 8_000
+const WATCHDOG_INTERVAL = 2_000
+
+/** 把底层错误转成可展示的中文提示，不暴露底层错误码 / 英文信息 */
+function friendlyError(e: unknown): string {
+  const raw = e instanceof Error ? `${e.name} ${e.message}` : String(e ?? '')
+  if (/cancell?ed/i.test(raw)) return '下载已取消'
+  if (/timeout|timed out|ETIMEDOUT|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT/i.test(raw)) {
+    return '连接更新服务器超时，请检查网络或代理后重试'
+  }
+  if (/checksum|sha512|sha256|ERR_CHECKSUM/i.test(raw)) return '更新包校验失败，请重试'
+  if (/404|not found/i.test(raw)) return '更新源未找到对应文件，请检查更新地址'
+  if (/5\d\d|server error/i.test(raw)) return '更新服务器暂时不可用，请稍后重试'
+  if (/ERR_|net::|socket|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|network/i.test(raw)) {
+    return '连接更新服务器失败，请检查网络或代理后重试'
+  }
+  return '更新失败，请检查网络或代理后重试'
+}
+
+function clearWatchdog(): void {
   if (downloadWatchdog) {
     clearInterval(downloadWatchdog)
     downloadWatchdog = undefined
   }
-  downloadStarted = false
 }
 
-function cancelActiveDownload(): void {
+function enqueueOp(fn: () => Promise<void>): void {
+  opChain = opChain.then(fn).catch(() => {
+    // 忽略操作内部异常，状态由各步骤自行推送
+  })
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * 结束当前下载并等待底层彻底收尾。
+ * electron-updater 的 CancellationToken 只拒绝 Promise，不会中断 net.request；
+ * 必须关闭会话连接让旧请求真正断开，并等旧 Promise 结束后再发起新下载，
+ * 否则旧流会被当成错误清理（清空 pending 目录），把新下载的临时文件一起删掉，
+ * 表现就是反复卡在同一个进度甚至一直不动。
+ */
+async function abortCurrentDownload(): Promise<void> {
+  clearWatchdog()
+  downloadStarted = false
   const token = activeCancelToken
+  const pending = activeDownloadPromise
   activeCancelToken = null
+  activeDownloadPromise = null
   suppressError = true
   try {
     token?.cancel()
   } catch {
     // 忽略
   }
-}
-
-function startDownload(): void {
-  suppressError = false
-  const token = new CancellationToken()
-  activeCancelToken = token
-  void autoUpdater.downloadUpdate(token).catch((e: unknown) => {
-    if (activeCancelToken !== token) return
-    stopDownloadWatchdog()
-    setStatus({
-      downloading: false,
-      error: e instanceof Error ? e.message : String(e)
-    })
-  })
+  try {
+    await refreshUpdaterProxy(updaterRoute)
+  } catch {
+    // 忽略会话重建失败
+  }
+  if (pending) {
+    await Promise.race([pending.catch(() => undefined), wait(3000)])
+  }
 }
 
 function pushStatus(): void {
@@ -79,6 +127,115 @@ function feedUrl(): string {
   ).trim()
 }
 
+/** 发起一次全新下载（调用方需已切换好线路） */
+function startDownloadAttempt(route: UpdaterRoute, myGen: number): void {
+  if (gen !== myGen) return
+  updaterRoute = route
+  resetDownloadRuntime()
+  downloadStarted = true
+  suppressError = false
+  activeCancelToken = null
+  activeDownloadPromise = null
+  // electron-updater 在 downloadPromise 非空时会复用旧 Promise；丢弃引用确保真正重新下载
+  ;(autoUpdater as unknown as { downloadPromise?: unknown }).downloadPromise = null
+  lastProgressAt = Date.now()
+  // 保留 stalled：自动切换线路重试期间仍显示「停滞 + 重试」，直到真正收到进度才清除
+  setStatus({ downloading: true, error: '', speed: 0 })
+  const token = new CancellationToken()
+  activeCancelToken = token
+  const p = autoUpdater.downloadUpdate(token)
+  activeDownloadPromise = p
+  p.catch((e: unknown) => {
+    if (gen !== myGen || activeCancelToken !== token) return
+    resetDownloadRuntime()
+    setStatus({
+      downloading: false,
+      stalled: false,
+      speed: 0,
+      error: friendlyError(e)
+    })
+  })
+  clearWatchdog()
+  downloadWatchdog = setInterval(() => {
+    if (gen !== myGen || !downloadStarted) return
+    if (Date.now() - lastProgressAt < STALL_TIMEOUT) return
+    if (stallBusy) return
+    stallBusy = true
+    enqueueOp(async () => {
+      try {
+        if (gen !== myGen || !downloadStarted) return
+        const stalledRoute = updaterRoute
+        if (!autoRetried) {
+          // 第一次停滞：切到另一条线路（直连 / 代理互切）自动重试一次
+          autoRetried = true
+          lastProgressAt = Date.now()
+          setStatus({ stalled: true })
+          await abortCurrentDownload()
+          if (gen !== myGen) return
+          const nextRoute: UpdaterRoute = stalledRoute === 'direct' ? 'proxy' : 'direct'
+          try {
+            await refreshUpdaterProxy(nextRoute)
+          } catch {
+            // 重建失败仍尝试原链路
+          }
+          if (gen !== myGen) return
+          lastProgressAt = Date.now()
+          startDownloadAttempt(nextRoute, myGen)
+          return
+        }
+        // 切换线路后仍停滞：停下并等待用户点「重试」
+        await abortCurrentDownload()
+        if (gen !== myGen) return
+        resetDownloadRuntime()
+        setStatus({
+          downloading: false,
+          stalled: false,
+          speed: 0,
+          error: '下载长时间没有进度，请检查网络或代理后重试'
+        })
+      } finally {
+        stallBusy = false
+      }
+    })
+  }, WATCHDOG_INTERVAL)
+}
+
+/** 重置下载运行时标记（不动 status / gen） */
+function resetDownloadRuntime(): void {
+  clearWatchdog()
+  downloadStarted = false
+  activeCancelToken = null
+  activeDownloadPromise = null
+  suppressError = false
+}
+
+/** 统一入口：取消旧下载、按指定路线刷新会话，再发起全新下载 */
+function beginDownload(route: UpdaterRoute): void {
+  const myGen = ++gen
+  resetDownloadRuntime()
+  setStatus({
+    downloading: true,
+    stalled: false,
+    progress: 0,
+    transferred: 0,
+    total: 0,
+    speed: 0,
+    error: ''
+  })
+  enqueueOp(async () => {
+    if (gen !== myGen) return
+    await abortCurrentDownload()
+    if (gen !== myGen) return
+    try {
+      await refreshUpdaterProxy(route)
+    } catch {
+      // 会话重建失败仍尝试下载，由看门狗兜底
+    }
+    if (gen !== myGen) return
+    startDownloadAttempt(route, myGen)
+  })
+}
+
 /**
  * 接入 electron-updater：侧边栏可手动检查 / 下载 / 安装；
  * 打包后启动 10 秒自动检查一次，之后每 6 小时检查一次。
@@ -93,6 +250,7 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
   ipcMain.handle('updater:status', () => ({ ...status }))
   ipcMain.handle('updater:check', () => checkForUpdate(true))
   ipcMain.handle('updater:download', () => downloadUpdate())
+  ipcMain.handle('updater:retry', () => retryDownload())
   ipcMain.handle('updater:install', () => {
     if (!status.downloaded) return { ok: false, message: '更新尚未下载完成' }
     const version = status.version || app.getVersion()
@@ -106,9 +264,12 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
     }
   })
   ipcMain.handle('updater:skip', (_event, version: string) => {
-    if (downloadStarted) {
-      cancelActiveDownload()
-      stopDownloadWatchdog()
+    if (downloadStarted || status.downloading) {
+      gen++
+      resetDownloadRuntime()
+      enqueueOp(async () => {
+        await abortCurrentDownload()
+      })
     }
     const v = typeof version === 'string' ? version.trim() : ''
     let count = 0
@@ -133,6 +294,11 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
     setStatus({
       available: false,
       downloaded: false,
+      downloading: false,
+      stalled: false,
+      speed: 0,
+      transferred: 0,
+      total: 0,
       version: null,
       progress: 0,
       upToDate: true,
@@ -180,18 +346,42 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
       error: ''
     })
   })
-  autoUpdater.on('download-progress', (p: { percent: number }) => {
-    lastProgressAt = Date.now()
-    setStatus({ downloading: true, progress: Math.round(p.percent), error: '' })
-  })
+  autoUpdater.on(
+    'download-progress',
+    (p: {
+      percent?: number
+      transferred?: number
+      total?: number
+      bytesPerSecond?: number
+    }) => {
+      lastProgressAt = Date.now()
+      const total = Number(p.total) || 0
+      const transferred = Number(p.transferred) || 0
+      const raw = Number.isFinite(Number(p.percent))
+        ? Number(p.percent)
+        : total > 0
+          ? (transferred / total) * 100
+          : 0
+      const percent = Math.max(0, Math.min(100, Math.round(raw)))
+      setStatus({
+        downloading: true,
+        stalled: false,
+        progress: percent,
+        transferred,
+        total,
+        speed: Math.max(0, Math.round(Number(p.bytesPerSecond) || 0)),
+        error: ''
+      })
+    }
+  )
   autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
-    stopDownloadWatchdog()
-    activeCancelToken = null
-    suppressError = false
+    resetDownloadRuntime()
     setStatus({
       downloading: false,
+      stalled: false,
       downloaded: true,
       progress: 100,
+      speed: 0,
       available: true,
       version: info.version,
       releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : status.releaseNotes,
@@ -200,14 +390,15 @@ export function setupUpdater(windowGetter: () => BrowserWindow | null): void {
   })
   autoUpdater.on('error', (err: Error) => {
     // 主动取消旧请求 / 重建会话时，旧连接可能报错，忽略以免中断新的下载
-    if (suppressError) return
-    stopDownloadWatchdog()
-    activeCancelToken = null
+    if (suppressError || suppressCheckError) return
+    resetDownloadRuntime()
     setStatus({
       checking: false,
       downloading: false,
+      stalled: false,
+      speed: 0,
       upToDate: false,
-      error: err?.message || String(err)
+      error: friendlyError(err)
     })
   })
 
@@ -243,15 +434,51 @@ export async function checkForUpdate(manual = false): Promise<UpdaterStatus> {
     available: false,
     version: null,
     downloaded: false,
+    stalled: false,
     progress: 0,
+    transferred: 0,
+    total: 0,
+    speed: 0,
     releaseNotes: ''
   })
+
+  suppressCheckError = true
   try {
-    autoUpdater.setFeedURL({ provider: 'generic', url })
-    await autoUpdater.checkForUpdates()
+    // 先探测更新源能否直连（本地网络），不通再走代理
+    let route = await probeUpdaterRoute(url)
+    updaterRoute = route
+    try {
+      await refreshUpdaterProxy(route)
+    } catch {
+      // 忽略，继续检查
+    }
+
+    const attempt = async (): Promise<void> => {
+      autoUpdater.setFeedURL({ provider: 'generic', url })
+      await autoUpdater.checkForUpdates()
+    }
+
+    try {
+      await attempt()
+    } catch (e) {
+      if (route === 'direct') {
+        // 直连能通但检查失败（例如重定向 / 代理环境限制），回退代理再试一次
+        route = 'proxy'
+        updaterRoute = route
+        try {
+          await refreshUpdaterProxy(route)
+        } catch {
+          // 忽略
+        }
+        await attempt()
+      } else {
+        throw e
+      }
+    }
   } catch (e) {
-    setStatus({ error: e instanceof Error ? e.message : String(e) })
+    setStatus({ error: friendlyError(e) })
   } finally {
+    suppressCheckError = false
     setStatus({ checking: false })
   }
   return { ...status }
@@ -268,52 +495,19 @@ export function downloadUpdate(): UpdaterStatus {
   ) {
     return { ...status }
   }
-  downloadStarted = true
-  retryCount = 0
-  lastProgressAt = Date.now()
-  setStatus({ downloading: true, progress: 0, error: '' })
-  downloadWatchdog = setInterval(() => {
-    if (Date.now() - lastProgressAt < 20_000) return
-    if (retryCount < 1) {
-      // 长时间开着程序时更新器长连接可能僵死：取消挂死请求、重建会话并自动重试一次，
-      // 无需用户关闭重开软件。
-      retryCount++
-      lastProgressAt = Date.now()
-      cancelActiveDownload()
-      void refreshUpdaterProxy()
-        .then(() => {
-          if (downloadStarted) startDownload()
-        })
-        .catch(() => {
-          stopDownloadWatchdog()
-          setStatus({
-            downloading: false,
-            error: '更新连接重建失败，请检查网络或代理节点后重试'
-          })
-        })
-      return
-    }
-    stopDownloadWatchdog()
-    cancelActiveDownload()
-    setStatus({
-      downloading: false,
-      error: '下载长时间无进度，请检查网络或代理节点后重试'
-    })
-  }, 5000)
-  // 不 await 整个下载：进度由 download-progress 事件持续推送。
-  // 若在这里 await，IPC 会挂起直到下载完成，首次点击时渲染进程拿不到 downloading 状态，
-  // 下载条要等用户再点一次才出现。触发后立即返回当前状态，UI 立刻显示下载条。
-  void (async () => {
-    // electron-updater 在 downloadPromise 非空时会复用旧 Promise；
-    // 先取消任何残留下载并重建更新器会话，再发起全新下载。
-    cancelActiveDownload()
-    try {
-      await refreshUpdaterProxy()
-    } catch {
-      // 重建失败仍尝试原链路，由看门狗兜底
-    }
-    await new Promise((r) => setTimeout(r, 80))
-    if (downloadStarted) startDownload()
-  })()
+  autoRetried = false
+  beginDownload(updaterRoute)
+  return { ...status }
+}
+
+/** 重试下载：下载失败或长时间停滞时由用户点击触发，自动换另一条线路重新下载 */
+export function retryDownload(): UpdaterStatus {
+  if (!app.isPackaged || !status.available || status.downloaded) {
+    return { ...status }
+  }
+  if (status.downloading && !status.stalled) return { ...status }
+  autoRetried = false
+  const nextRoute: UpdaterRoute = updaterRoute === 'direct' ? 'proxy' : 'direct'
+  beginDownload(nextRoute)
   return { ...status }
 }
