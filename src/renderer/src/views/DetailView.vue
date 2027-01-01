@@ -761,24 +761,24 @@ onUnmounted(() => {
           </div>
 
           <!-- 同源版本提示：收藏 / 播放列表中已有该作品的其他语言版本 -->
-          <div
-            v-if="!session.nonPrivate && sameEditionBusy && sameEditions.length === 0"
-            class="same-editions"
-          >
-            <span class="same-ed-label">正在检查同源版本…</span>
-          </div>
-          <div v-else-if="!session.nonPrivate && sameEditions.length" class="same-editions">
-            <span class="same-ed-label">同源版本</span>
-            <button
-              v-for="m in sameEditions"
-              :key="m.work.id"
-              type="button"
-              class="same-ed-chip"
-              :title="`点击打开 ${m.work.rj} 详情`"
-              @click="emit('open-work', m.work)"
-            >
-              {{ sameEditionText(m) }}
-            </button>
+          <div v-if="!session.nonPrivate" class="same-editions">
+            <template v-if="sameEditionBusy && sameEditions.length === 0">
+              <span class="same-ed-label">正在检查同源版本…</span>
+            </template>
+            <template v-else-if="sameEditions.length">
+              <span class="same-ed-label">同源版本</span>
+              <button
+                v-for="m in sameEditions"
+                :key="m.work.id"
+                type="button"
+                class="same-ed-chip"
+                :title="`点击打开 ${m.work.rj} 详情`"
+                @click="emit('open-work', m.work)"
+              >
+                {{ sameEditionText(m) }}
+              </button>
+            </template>
+            <span v-else class="same-ed-label">当前无同源</span>
           </div>
 
           <div class="actions">

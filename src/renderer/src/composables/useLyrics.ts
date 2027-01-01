@@ -121,10 +121,21 @@ async function loadFor(track: TrackItem | null): Promise<void> {
   }
 }
 
+// 监听音轨对象而非仅 key：重启恢复的占位音轨与真实音轨 key 相同，
+// 但如果只监听 key，点击播放拉取到真实字幕地址后不会重新加载字幕。
 watch(
-  () => ps.current?.key,
-  () => {
-    void loadFor(ps.current)
+  () => ps.current,
+  (track) => {
+    // 启动恢复的占位音轨没有字幕地址，等点击播放拿到真实音轨再加载
+    if (ps.restored && !track?.subtitleUrl) {
+      state.lines = []
+      state.error = ''
+      state.format = ''
+      state.source = ''
+      state.loading = false
+      return
+    }
+    void loadFor(track)
   },
   { immediate: true }
 )
@@ -153,6 +164,7 @@ function buildPayload(): { current: string; next: string; hint: string; playing:
     return { current: '歌词已隐藏', next: '非私人模式已开启', hint: '', playing }
   }
   if (!ps.current) return { current: '', next: '', hint: '还没有正在播放的作品', playing }
+  if (ps.restored) return { current: '', next: '', hint: '点击播放后加载歌词', playing }
   if (state.loading) return { current: '', next: '', hint: '歌词加载中…', playing }
   if (state.lines.length === 0) {
     return { current: '', next: '', hint: state.error || '暂无歌词', playing }
