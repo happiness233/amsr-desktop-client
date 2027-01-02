@@ -15,6 +15,7 @@ import WorkFilterPanel from '../components/WorkFilterPanel.vue'
 import WorkNoteModal from '../components/WorkNoteModal.vue'
 import PlaylistPickerModal from '../components/PlaylistPickerModal.vue'
 import { usePlaylistMeta } from '../composables/usePlaylistMeta'
+import { hostEpoch, onHostChanged } from '../composables/useHostChange'
 import { editionGroupKey, editionLabels, workEditionLabel } from '../utils/edition'
 
 const emit = defineEmits<{
@@ -252,6 +253,7 @@ function persistFav(): void {
 
 async function load(targetPage = page.value): Promise<void> {
   if (loading.value) return
+  const startEpoch = hostEpoch()
   const usedPageSize = pageSize.value
   loading.value = true
   error.value = ''
@@ -259,6 +261,10 @@ async function load(targetPage = page.value): Promise<void> {
   const sortDef = sorts.find((s) => s.key === activeSort.value) ?? sorts[0]
   const requested = Math.max(1, Math.floor(Number(targetPage)) || 1)
   await ensureLoaded()
+  if (startEpoch !== hostEpoch()) {
+    loading.value = false
+    return
+  }
   try {
     let current = requested
     let res = await window.api.favorites.list({
@@ -268,6 +274,7 @@ async function load(targetPage = page.value): Promise<void> {
       sort: sortDef.sort,
       withPlaylists: badgeIds.value
     })
+    if (startEpoch !== hostEpoch()) return
     // 收藏减少后原页码可能超出范围，自动退回最后一页
     if (res.ok && res.data && res.data.works.length === 0 && res.data.totalCount > 0 && current > 1) {
       const last = Math.max(1, Math.ceil(res.data.totalCount / pageSize.value))
@@ -280,6 +287,7 @@ async function load(targetPage = page.value): Promise<void> {
           sort: sortDef.sort,
           withPlaylists: badgeIds.value
         })
+        if (startEpoch !== hostEpoch()) return
       }
     }
     if (res.ok && res.data) {
@@ -293,6 +301,7 @@ async function load(targetPage = page.value): Promise<void> {
       error.value = res.message || '加载收藏失败'
     }
   } catch (e) {
+    if (startEpoch !== hostEpoch()) return
     works.value = []
     total.value = 0
     error.value = e instanceof Error ? e.message : String(e)
@@ -300,6 +309,10 @@ async function load(targetPage = page.value): Promise<void> {
     loading.value = false
     initialLoaded = true
     if (usedPageSize !== pageSize.value) scheduleResizeReload(true)
+    if (pendingHostReload) {
+      pendingHostReload = false
+      void load(page.value)
+    }
   }
 }
 
@@ -324,6 +337,19 @@ async function confirmRemove(): Promise<void> {
 
 /** 首次加载完成前忽略测量初始化引起的每页数量变化，避免重复请求 */
 let initialLoaded = false
+let pendingHostReload = false
+let stopHostChanged: (() => void) | null = null
+
+/** 切换域名后按当前页码 / 排序原地刷新收藏列表 */
+function onHostChangeReload(): void {
+  clearSelection()
+  void ensureLoaded(true)
+  if (loading.value) {
+    pendingHostReload = true
+    return
+  }
+  void load(page.value)
+}
 
 /** 窗口大小变化导致每页数量变化时，防抖后按新页大小重载当前页 */
 let resizeReloadTimer: ReturnType<typeof setTimeout> | undefined
@@ -343,10 +369,13 @@ watch(pageSize, () => scheduleResizeReload())
 onMounted(() => {
   loadNotes()
   window.addEventListener(NOTES_CHANGED_EVENT, loadNotes)
+  stopHostChanged = onHostChanged(onHostChangeReload)
   void load(savedFav.page)
 })
 onBeforeUnmount(() => {
   window.removeEventListener(NOTES_CHANGED_EVENT, loadNotes)
+  stopHostChanged?.()
+  stopHostChanged = null
   if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
 })
 </script>

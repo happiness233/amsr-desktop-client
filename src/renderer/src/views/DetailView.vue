@@ -15,6 +15,7 @@ import { formatTime } from '../utils/format'
 import { vaMatchesPlaylist } from '../utils/fuzzyMatch'
 import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 import { getFavoriteRating, setFavoriteRating } from '../composables/useWorkNotes'
+import { hostEpoch, onHostChanged } from '../composables/useHostChange'
 
 const props = defineProps<{ work: WorkItem }>()
 const emit = defineEmits<{
@@ -94,10 +95,12 @@ async function downloadTracks(): Promise<void> {
 }
 
 async function loadTracks(): Promise<void> {
+  const startEpoch = hostEpoch()
   loading.value = true
   error.value = ''
   try {
     const res = await window.api.tracks.list(props.work.id)
+    if (startEpoch !== hostEpoch()) return
     if (res.ok && res.data) {
       groups.value = res.data.groups
       // 恢复上次为该作品选中的音轨分组（没有记录时默认第一组）
@@ -113,6 +116,7 @@ async function loadTracks(): Promise<void> {
       error.value = res.message || '加载音轨失败'
     }
   } catch (e) {
+    if (startEpoch !== hostEpoch()) return
     groups.value = []
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -575,6 +579,7 @@ function sameEditionText(m: SameEditionMatch): string {
   return `${status.join(' · ')}：${label} · ${m.work.rj || ''}`
 }
 
+let stopHostChanged: (() => void) | null = null
 onMounted(() => {
   void loadTracks()
   void refreshFavorite()
@@ -587,11 +592,22 @@ onMounted(() => {
   stopSameEditionListener = window.api.works.onSameEditionChanged(() => {
     void loadSameEditions()
   })
+  // 切换域名后原地刷新本作品数据（不停止当前播放，不改变所选分组）
+  stopHostChanged = onHostChanged(() => {
+    void loadTracks()
+    void refreshFavorite()
+    void loadPlaylistStatus()
+      .catch(() => undefined)
+      .finally(() => loadAliases())
+    void loadSameEditions(true)
+  })
 })
 
 onUnmounted(() => {
   stopSameEditionListener?.()
   stopSameEditionListener = null
+  stopHostChanged?.()
+  stopHostChanged = null
 })
 </script>
 

@@ -13,6 +13,7 @@ import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 import WorkFilterPanel from '../components/WorkFilterPanel.vue'
 import PlaylistPickerModal from '../components/PlaylistPickerModal.vue'
 import { usePlaylistMeta } from '../composables/usePlaylistMeta'
+import { hostEpoch, onHostChanged } from '../composables/useHostChange'
 
 const props = defineProps<{ playlist: PlaylistItem }>()
 const emit = defineEmits<{
@@ -171,11 +172,16 @@ async function confirmFavorite(): Promise<void> {
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 
 async function load(targetPage = page.value): Promise<void> {
+  const startEpoch = hostEpoch()
   const usedPageSize = pageSize.value
   loading.value = true
   error.value = ''
   clearSelection()
   await ensureLoaded()
+  if (startEpoch !== hostEpoch()) {
+    loading.value = false
+    return
+  }
   const sortDef = sorts.find((x) => x.key === activeSort.value) ?? sorts[0]
   try {
     const res = await window.api.playlist.works(props.playlist.id, {
@@ -186,6 +192,7 @@ async function load(targetPage = page.value): Promise<void> {
       subtitleFilter: activeSubtitle.value,
       withPlaylists: badgeIds.value
     })
+    if (startEpoch !== hostEpoch()) return
     if (res.ok && res.data) {
       works.value = res.data.works
       total.value = res.data.totalCount
@@ -196,6 +203,7 @@ async function load(targetPage = page.value): Promise<void> {
       error.value = res.message || '加载播放列表失败'
     }
   } catch (e) {
+    if (startEpoch !== hostEpoch()) return
     works.value = []
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -229,11 +237,19 @@ function scheduleResizeReload(force = false): void {
 }
 watch(pageSize, () => scheduleResizeReload())
 
+let stopHostChanged: (() => void) | null = null
 onMounted(() => {
   void load(1)
+  stopHostChanged = onHostChanged(() => {
+    void ensureLoaded(true)
+    // 切换域名后按当前页码 / 排序 / 筛选原地刷新歌单
+    void load(page.value)
+  })
 })
 
 onBeforeUnmount(() => {
+  stopHostChanged?.()
+  stopHostChanged = null
   if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
 })
 

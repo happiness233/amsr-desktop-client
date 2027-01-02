@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { CategoryItem, CategoryKind } from '../../../shared/types'
 import { ICONS } from '../icons'
 import { useSession } from '../composables/useSession'
+import { hostEpoch, onHostChanged } from '../composables/useHostChange'
 import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 
 const emit = defineEmits<{ (e: 'search', keyword: string): void }>()
@@ -51,16 +52,19 @@ const activeTab = computed(() => tabs.find((t) => t.key === active.value) ?? tab
 
 async function load(kind: CategoryKind, force = false): Promise<void> {
   if (caches[kind] && !force) return
+  const startEpoch = hostEpoch()
   loading.value = true
   error.value = ''
   try {
     const res = await window.api.categories.list(kind)
+    if (startEpoch !== hostEpoch()) return
     if (res.ok && res.data) {
       caches[kind] = res.data
     } else {
       error.value = res.message || '加载失败'
     }
   } catch (e) {
+    if (startEpoch !== hostEpoch()) return
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     loading.value = false
@@ -98,8 +102,18 @@ function choose(item: CategoryItem): void {
   emit('search', `${activeTab.value.prefix}${item.name}$`)
 }
 
+let stopHostChanged: (() => void) | null = null
 onMounted(() => {
   void load(active.value)
+  stopHostChanged = onHostChanged(() => {
+    // 切换域名后清空分类缓存，保留当前标签 / 搜索词 / 置顶原地重新加载
+    for (const k of Object.keys(caches)) delete caches[k]
+    void load(active.value, true)
+  })
+})
+onBeforeUnmount(() => {
+  stopHostChanged?.()
+  stopHostChanged = null
 })
 </script>
 

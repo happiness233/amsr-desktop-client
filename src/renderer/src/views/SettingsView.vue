@@ -3,11 +3,13 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { formatShortcut } from '../../../shared/shortcuts'
 import type { HostSpeedResult, ShortcutFailure, ShortcutsConfig } from '../../../shared/types'
 import { useSession } from '../composables/useSession'
+import { emitHostChanged, emitHostChanging } from '../composables/useHostChange'
 import { isNetworkError } from '../utils/network'
 import { ICONS } from '../icons'
 import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 
-const { state, loadSettings, refreshSession } = useSession()
+const { state, loadSettings, refreshSession, applyHostSwitch, verifyHostKeepingLogin } =
+  useSession()
 
 const host = ref('')
 /** 域名模式：single 单域名 / multi 多域名（逐个验证） */
@@ -634,14 +636,44 @@ async function testHosts(): Promise<void> {
   }
 }
 async function switchHost(h: string): Promise<void> {
+  const target = h.trim()
+  if (!target || target === state.host) return
+  statusNotice.value = null
+  // 切换前先让播放器把当前进度落盘，保证新域名下继续听时位置不丢
+  emitHostChanging()
   try {
-    await window.api.settings.save({ host: h })
-    host.value = h
-    await refreshSession()
-    statusNotice.value = {
-      type: state.loggedIn ? 'ok' : 'err',
-      text: state.loggedIn ? `已切换到 ${h}` : `已切换到 ${h}，但登录状态校验失败`
+    const res = await window.api.settings.switchHost(target)
+    if (!res.ok) {
+      notice.value = { type: 'err', text: res.message || '切换域名失败' }
+      return
     }
+    host.value = res.host
+    // 不等待网络校验，立即更新当前域名并保留登录态与各页面页码
+    applyHostSwitch(res.host, res.hasToken)
+    statusNotice.value = {
+      type: 'ok',
+      text: `已切换到 ${res.host}，登录状态与页面进度已保留`
+    }
+    emitHostChanged()
+    // 后台静默校验新域名：网络问题不退出登录，只有明确被拒绝才提示
+    const switchedHost = res.host
+    void (async () => {
+      const result = await verifyHostKeepingLogin(switchedHost)
+      if (state.host !== switchedHost) return
+      if (result === 'ok') {
+        statusNotice.value = { type: 'ok', text: `已切换到 ${switchedHost}，登录有效` }
+      } else if (result === 'auth') {
+        statusNotice.value = {
+          type: 'err',
+          text: `已切换到 ${switchedHost}，但登录校验未通过：${state.message || '请检查该域名'}` 
+        }
+      } else {
+        statusNotice.value = {
+          type: 'ok',
+          text: `已切换到 ${switchedHost}，登录状态已保留（暂时无法连通新域名）`
+        }
+      }
+    })()
   } catch (e) {
     notice.value = { type: 'err', text: e instanceof Error ? e.message : String(e) }
   }
@@ -756,7 +788,7 @@ async function switchHost(h: string): Promise<void> {
               <button type="button" class="btn-ghost" :disabled="speedBusy" @click="testHosts">
                 {{ speedBusy ? '测速中…' : '测速并选择节点' }}
               </button>
-              <span class="hint">按响应延迟排序，点「切换」立刻生效</span>
+              <span class="hint">按响应延迟排序，点「切换」立刻生效，保留登录与页面进度</span>
             </div>
             <div v-if="hostSpeed.length" class="speed-list">
               <div

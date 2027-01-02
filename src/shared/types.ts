@@ -31,6 +31,8 @@ export interface AppConfig {
   apiHosts: string[]
   /** 登录后保存的 Token */
   token: string
+  /** 各域名对应的 Token：切换域名时优先使用该域名已保存的 Token，无需重新登录 */
+  hostTokens: Record<string, string>
   /** 非私人模式：隐藏封面、标签与名称 */
   nonPrivate: boolean
   /** 本地字幕根文件夹（每个作品一个子文件夹） */
@@ -152,6 +154,14 @@ export interface CheckResult extends Result {
   user?: UserInfo | null
   /** Token 过期时间（毫秒时间戳），无法解析时为 null */
   expiresAt?: number | null
+}
+
+/** 切换域名结果：保留登录态，无需重新登录 */
+export interface SwitchHostResult extends Result {
+  host: string
+  hasToken: boolean
+  /** 是否换了账号对应的 Token（用于决定是否清空按账号缓存） */
+  changedToken: boolean
 }
 
 /** 单个服务器节点的测速结果 */

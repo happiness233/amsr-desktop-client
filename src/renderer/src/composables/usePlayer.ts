@@ -1268,6 +1268,12 @@ window.addEventListener('beforeunload', () => {
   if (el && state.current && !state.restored) noteProgress(el.currentTime, true)
 })
 
+// 切换域名前立即保存当前播放进度，新域名下继续播放/继续聆听不会丢位置
+window.addEventListener('happiear:host-changing', () => {
+  const el = audio
+  if (el && state.current && !state.restored) noteProgress(el.currentTime, true)
+})
+
 export function usePlayer() {
   return {
     state,

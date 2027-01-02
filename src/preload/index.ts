@@ -46,11 +46,14 @@ async function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
 const api = {
   settings: {
     get: () => invoke('settings:get'),
-    save: (patch: unknown) => invoke('settings:save', patch)
+    save: (patch: unknown) => invoke('settings:save', patch),
+    switchHost: (host: string) => invoke('settings:switch-host', host)
   },
   auth: {
     login: (param: unknown) => invoke('auth:login', param),
-    check: () => invoke('auth:check')
+    check: () => invoke('auth:check'),
+    // 静默校验：切换域名后的后台校验不弹全局网络/登录提示，避免误扰
+    verifyHost: () => ipcRenderer.invoke('auth:check')
   },
   hosts: {
     speed: (hosts: string[]) => invoke('hosts:speed', hosts)

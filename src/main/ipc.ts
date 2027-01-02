@@ -15,7 +15,8 @@ import type {
   PlaylistUpdateParam,
   TrayStatePayload,
   WorkItem,
-  WorksQuery
+  WorksQuery,
+  SwitchHostResult
 } from '../shared/types'
 import {
   login,
@@ -44,7 +45,7 @@ import {
 } from './api'
 import { existsSync } from 'fs'
 import { pathToFileURL } from 'url'
-import { readConfig, saveConfig } from './config'
+import { readConfig, saveConfig, switchHostKeepingLogin } from './config'
 import {
   applyDefaultSessionProxy,
   applyManualProxy,
@@ -108,21 +109,63 @@ export function registerIpc(): void {
       await applyManualProxy()
       await applyDefaultSessionProxy()
     }
-    // 服务器地址或账号变更时清理所有按旧账号缓存的数据，并同步别名
+    // 服务器地址或账号变更时清理按账号缓存的数据；网络同步放后台，不阻塞切换 / 保存
     if (patch && (patch.host !== undefined || patch.token !== undefined)) {
-      if (before.host !== next.host || before.token !== next.token) {
+      const hostChanged = before.host !== next.host
+      const tokenChanged = before.token !== next.token
+      if (tokenChanged) {
         clearAccountCaches()
         notifySameEditionChanged()
-        try {
-          const res = await listPlaylists()
-          if (res.ok && res.data) pruneAliases(res.data.playlists.map((p) => p.id))
-        } catch {
-          // 同步失败不影响设置保存，下次打开详情时会再清理
-        }
+        void (async () => {
+          try {
+            const res = await listPlaylists()
+            if (res.ok && res.data) pruneAliases(res.data.playlists.map((p) => p.id))
+          } catch {
+            // 同步失败不影响设置保存，下次打开详情时会再清理
+          }
+        })()
+      } else if (hostChanged) {
+        notifySameEditionChanged()
       }
     }
     return next
   })
+  // 直接切换域名：不重新登录、不阻塞等待网络校验，保留当前登录态与界面状态
+  ipcMain.handle(
+    'settings:switch-host',
+    async (_event, host: string): Promise<SwitchHostResult> => {
+      const target = String(host ?? '').trim()
+      if (!/^https?:\/\//i.test(target)) {
+        return {
+          ok: false,
+          message: '域名地址需以 http:// 或 https:// 开头',
+          host: '',
+          hasToken: false,
+          changedToken: false
+        }
+      }
+      const { config, changedToken } = switchHostKeepingLogin(target)
+      if (changedToken) {
+        clearAccountCaches()
+        void (async () => {
+          try {
+            const res = await listPlaylists()
+            if (res.ok && res.data) pruneAliases(res.data.playlists.map((p) => p.id))
+          } catch {
+            // 忽略后台同步失败
+          }
+        })()
+      }
+      notifySameEditionChanged()
+      return {
+        ok: true,
+        message: '',
+        host: config.host,
+        hasToken: !!config.token,
+        changedToken
+      }
+    }
+  )
   ipcMain.handle(
     'proxy:test',
     async (_event, mode: 'direct' | 'system' | 'manual', manualUrl?: string) =>

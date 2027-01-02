@@ -26,6 +26,7 @@ import type {
   SameEditionMatch,
   ShortcutApplyResult,
   SubtitleResult,
+  SwitchHostResult,
   TrayStatePayload,
   TracksResult,
   WorkDuration,
@@ -46,10 +47,12 @@ export interface HappiEarApi {
   settings: {
     get(): Promise<AppConfig>
     save(patch: Partial<AppConfig>): Promise<AppConfig>
+    switchHost(host: string): Promise<SwitchHostResult>
   }
   auth: {
     login(param: LoginParam): Promise<LoginResult>
     check(): Promise<CheckResult>
+    verifyHost(): Promise<CheckResult>
   }
   hosts: {
     speed(hosts: string[]): Promise<HostSpeedResult[]>

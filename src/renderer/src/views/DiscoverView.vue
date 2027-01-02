@@ -13,6 +13,7 @@ import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 import WorkFilterPanel from '../components/WorkFilterPanel.vue'
 import PlaylistPickerModal from '../components/PlaylistPickerModal.vue'
 import { usePlaylistMeta } from '../composables/usePlaylistMeta'
+import { hostEpoch, onHostChanged } from '../composables/useHostChange'
 
 const emit = defineEmits<{
   (e: 'navigate', key: string): void
@@ -232,6 +233,7 @@ function persistDiscover(): void {
 
 async function loadPage(target: number): Promise<void> {
   if (loading.value) return
+  const startEpoch = hostEpoch()
   const usedPageSize = pageSize.value
   const requested = Math.max(1, Math.floor(Number(target)) || 1)
   loading.value = true
@@ -239,6 +241,7 @@ async function loadPage(target: number): Promise<void> {
   clearSelection()
   if (scrollEl.value) scrollEl.value.scrollTop = 0
   await ensureLoaded()
+  if (startEpoch !== hostEpoch()) return
   try {
     let current = requested
     let res = await window.api.works.list({
@@ -249,6 +252,7 @@ async function loadPage(target: number): Promise<void> {
       subtitleFilter: activeSubtitle.value,
       withPlaylists: badgeIds.value
     })
+    if (startEpoch !== hostEpoch()) return
     // 页码超出范围（筛选变化等）时自动回到最后一页
     if (res.ok && res.data && res.data.works.length === 0 && res.data.totalCount > 0 && current > 1) {
       const last = Math.max(1, Math.ceil(res.data.totalCount / pageSize.value))
@@ -262,6 +266,7 @@ async function loadPage(target: number): Promise<void> {
           subtitleFilter: activeSubtitle.value,
           withPlaylists: badgeIds.value
         })
+        if (startEpoch !== hostEpoch()) return
       }
     }
     if (res.ok && res.data) {
@@ -275,6 +280,7 @@ async function loadPage(target: number): Promise<void> {
       error.value = res.message || '加载失败'
     }
   } catch (e) {
+    if (startEpoch !== hostEpoch()) return
     works.value = []
     total.value = 0
     error.value = e instanceof Error ? e.message : String(e)
@@ -283,6 +289,11 @@ async function loadPage(target: number): Promise<void> {
     initialLoaded = true
     // 首次加载期间窗口最大化动画会让 pageSize 变化，此时必须按最终页大小补载一次
     if (usedPageSize !== pageSize.value) scheduleResizeReload(true)
+    // 加载途中切换了域名：旧响应已丢弃，按当前页码在新域名下重新加载
+    if (pendingHostReload) {
+      pendingHostReload = false
+      void loadPage(page.value)
+    }
   }
 }
 
@@ -362,14 +373,29 @@ function scheduleResizeReload(force = false): void {
   }, 280)
 }
 watch(pageSize, () => scheduleResizeReload())
+let pendingHostReload = false
+let stopHostChanged: (() => void) | null = null
+/** 切换域名后按当前页码 / 排序 / 筛选原地刷新，不回到第 1 页 */
+function onHostChangeReload(): void {
+  clearSelection()
+  void ensureLoaded(true)
+  if (loading.value) {
+    pendingHostReload = true
+    return
+  }
+  void loadPage(page.value)
+}
 
 onMounted(() => {
   void loadPage(savedDiscover.page)
   void loadRecent()
   window.addEventListener('happiear:history-changed', onHistoryChanged)
+  stopHostChanged = onHostChanged(onHostChangeReload)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('happiear:history-changed', onHistoryChanged)
+  stopHostChanged?.()
+  stopHostChanged = null
   if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
 })
 </script>

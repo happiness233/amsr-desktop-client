@@ -13,6 +13,7 @@ import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 import WorkFilterPanel from '../components/WorkFilterPanel.vue'
 import PlaylistPickerModal from '../components/PlaylistPickerModal.vue'
 import { usePlaylistMeta } from '../composables/usePlaylistMeta'
+import { hostEpoch, onHostChanged } from '../composables/useHostChange'
 
 const props = defineProps<{ initialQuery?: string }>()
 const emit = defineEmits<{
@@ -134,6 +135,7 @@ const toastText = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 /** 首次加载完成前忽略窗口测量带来的每页数量初始化变化，避免重复请求 */
 let initialLoaded = false
+let stopHostChanged: (() => void) | null = null
 
 const {
   selectMode,
@@ -165,11 +167,16 @@ const hasSearched = computed(() => committed.value.length > 0)
 async function run(targetPage = 1): Promise<void> {
   const key = committed.value.trim()
   if (!key) return
+  const startEpoch = hostEpoch()
   const usedPageSize = pageSize.value
   loading.value = true
   error.value = ''
   clearSelection()
   await ensureLoaded()
+  if (startEpoch !== hostEpoch()) {
+    loading.value = false
+    return
+  }
   try {
     const res = await window.api.search.works(key, {
       page: targetPage,
@@ -179,6 +186,7 @@ async function run(targetPage = 1): Promise<void> {
       subtitleFilter: activeSubtitle.value,
       withPlaylists: badgeIds.value
     })
+    if (startEpoch !== hostEpoch()) return
     if (res.ok && res.data) {
       works.value = res.data.works
       total.value = res.data.totalCount
@@ -189,6 +197,7 @@ async function run(targetPage = 1): Promise<void> {
       error.value = res.message || '搜索失败'
     }
   } catch (e) {
+    if (startEpoch !== hostEpoch()) return
     works.value = []
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -297,10 +306,18 @@ watch(
 
 onMounted(() => {
   if (committed.value) void run(1)
+  stopHostChanged = onHostChanged(() => {
+    if (!committed.value) return
+    void ensureLoaded(true)
+    // 切换域名后按当前关键词与当前页码重新搜索，不回到第 1 页
+    void run(page.value)
+  })
 })
 
 onBeforeUnmount(() => {
   if (resizeReloadTimer) clearTimeout(resizeReloadTimer)
+  stopHostChanged?.()
+  stopHostChanged = null
 })
 </script>
 

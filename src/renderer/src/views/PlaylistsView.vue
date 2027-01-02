@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { PlaylistItem } from '../../../shared/types'
 import { ICONS } from '../icons'
 import { useSession } from '../composables/useSession'
+import { hostEpoch, onHostChanged } from '../composables/useHostChange'
 import PlaylistFormModal from '../components/PlaylistFormModal.vue'
 import NetworkErrorHint from '../components/NetworkErrorHint.vue'
 
@@ -73,13 +74,18 @@ const sortLabel = computed(
   () => sortOptions.find((s) => s.key === activeSort.value)?.label ?? ''
 )
 
+let pendingHostReload = false
+let stopHostChanged: (() => void) | null = null
+
 async function load(): Promise<void> {
   if (loading.value) return
+  const startEpoch = hostEpoch()
   loading.value = true
   error.value = ''
   for (const k of Object.keys(broken)) delete broken[k]
   try {
     const res = await window.api.playlists.list()
+    if (startEpoch !== hostEpoch()) return
     if (res.ok && res.data) {
       playlists.value = res.data.playlists
       total.value = res.data.totalCount
@@ -89,11 +95,25 @@ async function load(): Promise<void> {
       error.value = res.message || '加载播放列表失败'
     }
   } catch (e) {
+    if (startEpoch !== hostEpoch()) return
     playlists.value = []
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     loading.value = false
+    if (pendingHostReload) {
+      pendingHostReload = false
+      void load()
+    }
   }
+}
+
+/** 切换域名后保留筛选 / 排序原地刷新播放列表 */
+function onHostChangeReload(): void {
+  if (loading.value) {
+    pendingHostReload = true
+    return
+  }
+  void load()
 }
 
 function markBroken(id: string): void {
@@ -147,6 +167,12 @@ async function submitCreate(payload: {
 
 onMounted(() => {
   void load()
+  stopHostChanged = onHostChanged(onHostChangeReload)
+})
+
+onBeforeUnmount(() => {
+  stopHostChanged?.()
+  stopHostChanged = null
 })
 </script>
 
