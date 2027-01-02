@@ -45,7 +45,16 @@ import {
 import { existsSync } from 'fs'
 import { pathToFileURL } from 'url'
 import { readConfig, saveConfig } from './config'
-import { applyDefaultSessionProxy, applyManualProxy, probeAutoProxy, testProxy } from './http'
+import {
+  applyDefaultSessionProxy,
+  applyManualProxy,
+  prepareMediaRoute,
+  probeAutoProxy,
+  probeMediaStatus,
+  recoverMediaRoute,
+  resetMediaNetwork,
+  testProxy
+} from './http'
 import { addHistory, clearHistory, listHistory } from './history'
 import { readLocalSubtitleFile, resolveLocalSubtitle, scanLocalSubtitles } from './localSubtitles'
 import { scanLocalLibrary } from './localLibrary'
@@ -189,6 +198,16 @@ export function registerIpc(): void {
       return { ok: false, message: e instanceof Error ? e.message : String(e) }
     }
   })
+  // 播放前探测音频源线路（先直连，不通再代理），并应用到媒体默认会话
+  ipcMain.handle('media:prepare', (_event, url: string, force?: boolean) =>
+    prepareMediaRoute(String(url ?? ''), !!force)
+  )
+  // 播放失败/停滞时切换线路并清理旧连接
+  ipcMain.handle('media:recover', (_event, url: string) => recoverMediaRoute(String(url ?? '')))
+  // 手动重试/切换代理节点后：清空线路记录、断开旧连接与缓存
+  ipcMain.handle('media:reset', () => resetMediaNetwork())
+  // 卡顿提示弹窗：只探测音频源直连与代理是否可达
+  ipcMain.handle('media:probe', (_event, url: string) => probeMediaStatus(String(url ?? '')))
   ipcMain.handle('subtitles:get', (_event, url: string) => getSubtitle(url ?? ''))
   ipcMain.handle('subtitles:local', (_event, rj: string, index: number) =>
     resolveLocalSubtitle(rj ?? '', Number(index) || 0)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { dismissStuck, retryLoad, usePlayer } from '../composables/usePlayer'
 
 const emit = defineEmits<{ (e: 'open-settings'): void }>()
@@ -10,6 +10,13 @@ const checking = ref(false)
 const proxyMode = ref('')
 const checkResult = ref<{ ok: boolean; message: string } | null>(null)
 const dismissed = ref(false)
+
+/** 当前正在加载的音频地址（用于检测音频源是否可达，而不是只检测 API 域名） */
+const currentMediaUrl = computed(() => {
+  const cur = ps.current
+  if (!cur) return ''
+  return ps.usingLow && cur.lowUrl ? cur.lowUrl : cur.streamUrl || cur.lowUrl || ''
+})
 
 watch(
   () => ps.stuck,
@@ -28,7 +35,7 @@ watch(
   }
 )
 
-/** 自动检测当前代理模式能否连通服务端，给出针对性提示 */
+/** 自动检测音频源在直连与代理线路下是否可达，给出针对性提示 */
 async function runCheck(): Promise<void> {
   checking.value = true
   checkResult.value = null
@@ -36,10 +43,17 @@ async function runCheck(): Promise<void> {
     const cfg = await window.api.settings.get()
     const mode = cfg.proxyMode === 'auto' ? 'system' : cfg.proxyMode
     proxyMode.value = mode
-    const r = await window.api.proxy.test(mode)
-    checkResult.value = { ok: r.ok, message: r.message }
+    const url = currentMediaUrl.value
+    if (/^https?:\/\//i.test(url)) {
+      // 检测音频源本身：API 能连通不代表音频 CDN 在当前代理节点上可用
+      const info = await window.api.media.probe(url)
+      checkResult.value = { ok: info.ok, message: info.message }
+    } else {
+      const r = await window.api.proxy.test(mode)
+      checkResult.value = { ok: r.ok, message: r.message }
+    }
   } catch {
-    checkResult.value = { ok: false, message: '代理检测失败，请到设置中手动测试' }
+    checkResult.value = { ok: false, message: '音频源检测失败，请到设置中手动测试' }
   } finally {
     checking.value = false
   }
@@ -74,11 +88,11 @@ function goSettings(): void {
           </div>
         </div>
         <div class="stuck-body">
-          <p>这通常是<strong>网络或代理</strong>问题：当前网络可能无法直连服务端，需要开启代理（VPN）。</p>
+          <p>当前音频会<strong>先尝试直连</strong>，直连不通会自动改走代理。两条线路都拿不到数据，通常是代理节点无法访问音频源或节点拥塞。</p>
           <div class="check-box" :class="{ ok: checkResult?.ok, fail: checkResult && !checkResult.ok }">
             <template v-if="checking">
               <span class="spinner"></span>
-              <span>正在检测代理连接…</span>
+              <span>正在检测音频源线路…</span>
             </template>
             <template v-else-if="checkResult">
               <span class="dot"></span>
@@ -86,8 +100,8 @@ function goSettings(): void {
             </template>
           </div>
           <p class="tip">
-            若检测失败，请确认代理软件已开启，并到「设置 → 网络代理」重新测试或切换模式；
-            若检测成功但仍无法播放，可能是该音源暂时不可用，可稍后重试或切换下一首。
+            在代理软件中切换节点后点「重试播放」：会断开旧连接、重新探测线路并重新获取音频地址；
+            若仍失败，可到「设置 → 网络代理」测试代理或切换模式。
           </p>
         </div>
         <div class="stuck-foot">

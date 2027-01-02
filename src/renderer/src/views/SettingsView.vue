@@ -824,6 +824,7 @@ async function switchHost(h: string): Promise<void> {
           <div class="card-title">网络代理</div>
           <p class="desc">
             原网站服务端在部分网络环境下需要代理才能访问，这是网站的要求，并非软件本身需要。默认「自动」会先直连，失败后再走系统代理。
+            播放音频时会单独探测音频源线路：先尝试直连，直连不通自动改用当前代理；下方测试按钮只检测服务端 API 是否连通。
           </p>
           <div class="proxy-modes">
             <button

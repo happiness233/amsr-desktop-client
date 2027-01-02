@@ -1,6 +1,7 @@
 import { app, session } from 'electron'
 import type { Session } from 'electron'
 import { readConfig, saveConfig } from './config'
+import type { MediaProbeInfo, MediaRoute, MediaRouteChoice } from '../shared/types'
 
 /**
  * 统一网络请求层。
@@ -110,8 +111,250 @@ export async function applyDefaultSessionProxy(): Promise<void> {
   const cfg = readConfig()
   const mode = cfg.proxyMode ?? 'auto'
   const url = cfg.proxyUrl.trim()
+  // 代理设置变化后，媒体线路缓存与失败记录全部失效，下次播放重新探测
+  mediaRouteCache.clear()
+  mediaBadRoutes.clear()
+  currentMediaRoute = null
   await applyProxyToSession(session.defaultSession, mode, url)
   await applyProxyToSession(session.fromPartition(UPDATER_PARTITION, { cache: false }), mode, url)
+}
+
+/* ---------- 媒体播放线路：直连 / 代理自动探测与恢复 ---------- */
+
+const MEDIA_ROUTE_TTL = 10 * 60_000
+const MEDIA_BAD_TTL = 5 * 60_000
+/** 某音频域名最近验证可用的线路，避免每首歌都探测一次 */
+const mediaRouteCache = new Map<string, { route: MediaRoute; at: number }>()
+/** 某音频域名最近失败的线路（短时间内优先尝试另一条线路） */
+const mediaBadRoutes = new Map<string, { directUntil: number; proxyUntil: number }>()
+let currentMediaRoute: MediaRoute | null = null
+
+function mediaHost(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+function mediaProxyAllowed(): boolean {
+  const cfg = readConfig()
+  if ((cfg.proxyMode ?? 'auto') === 'direct') return false
+  if (cfg.proxyMode === 'manual' && !cfg.proxyUrl.trim()) return false
+  return true
+}
+
+function mediaProxySession(): Session {
+  const cfg = readConfig()
+  if (cfg.proxyMode === 'manual' && cfg.proxyUrl.trim()) return getSession(MANUAL_PARTITION)
+  return getSession(SYSTEM_PARTITION)
+}
+
+async function closeDefaultSession(): Promise<void> {
+  try {
+    const s = session.defaultSession
+    await s.closeAllConnections()
+    await s.clearCache()
+  } catch {
+    // 忽略清理失败
+  }
+}
+
+/** 把默认会话（媒体元素走这里）设为指定线路 */
+export async function applyMediaRoute(route: MediaRoute): Promise<void> {
+  if (!app.isReady()) return
+  const cfg = readConfig()
+  const target = session.defaultSession
+  if (route === 'direct' || cfg.proxyMode === 'direct') {
+    await target.setProxy({ mode: 'direct' })
+  } else if (cfg.proxyMode === 'manual') {
+    const url = cfg.proxyUrl.trim()
+    if (url) {
+      await target.setProxy({
+        mode: 'fixed_servers',
+        proxyRules: proxyRulesFromUrl(url),
+        proxyBypassRules: 'localhost,127.0.0.1,::1'
+      })
+    } else {
+      await target.setProxy({ mode: 'direct' })
+    }
+  } else {
+    await target.setProxy({ mode: 'system' })
+  }
+  currentMediaRoute = route
+}
+
+/** 用指定会话请求音频地址前 2 字节（Range），确认能真正拿到数据 */
+async function probeMediaVia(target: Session, url: string, timeoutMs = 4000): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await target.fetch(url, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-1', Accept: '*/*' },
+      signal: controller.signal
+    } as RequestInit & { bypassCustomProtocolHandlers?: boolean })
+    const ok = res.status === 200 || res.status === 206
+    try {
+      await res.body?.cancel()
+    } catch {
+      // 忽略取消读取
+    }
+    return ok
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+  }
+}
+
+function clearMediaBad(host: string, route: MediaRoute): void {
+  const rec = mediaBadRoutes.get(host)
+  if (!rec) return
+  if (route === 'direct') rec.directUntil = 0
+  else rec.proxyUntil = 0
+  if (rec.directUntil === 0 && rec.proxyUntil === 0) mediaBadRoutes.delete(host)
+}
+
+interface MediaProbeChoice {
+  route: MediaRoute
+  ok: boolean
+}
+
+/**
+ * 并行探测直连与代理线路：哪条先真正返回数据就用哪条，优先直连（无代理开销）。
+ * 最近失败过的线路会被暂时跳过，避免在坏线路上反复等待超时。
+ */
+function pickMediaRoute(url: string): Promise<MediaProbeChoice> {
+  const host = mediaHost(url)
+  const proxyAllowed = mediaProxyAllowed()
+  const bad = host ? mediaBadRoutes.get(host) : undefined
+  const now = Date.now()
+  const directBad = !!bad && bad.directUntil > now
+  const proxyBad = !!bad && bad.proxyUntil > now
+  const cfg = readConfig()
+  // proxyMode=direct（或未配置手动代理）时按直连兜底
+  const fallback: MediaRoute =
+    !proxyAllowed || (cfg.proxyMode ?? 'auto') === 'direct' ? 'direct' : 'proxy'
+  return new Promise((resolve) => {
+    let done = false
+    let directRes: boolean | null = proxyAllowed ? null : false
+    let proxyRes: boolean | null = proxyAllowed ? null : false
+    const finish = (route: MediaRoute, ok: boolean): void => {
+      if (done) return
+      done = true
+      resolve({ route, ok })
+    }
+    const settle = (changed: MediaRoute): void => {
+      if (done) return
+      // 没被标记失败的线路成功即可立即采用
+      if (changed === 'direct' && directRes && !directBad) return finish('direct', true)
+      if (changed === 'proxy' && proxyRes && !proxyBad) return finish('proxy', true)
+      if (directRes === null || proxyRes === null) return
+      if (directRes && proxyRes) {
+        // 两条都能通时避开最近失败的线路
+        return finish(directBad && !proxyBad ? 'proxy' : 'direct', true)
+      }
+      if (directRes) return finish('direct', true)
+      if (proxyRes) return finish('proxy', true)
+      finish(fallback, false)
+    }
+    void probeMediaVia(getSession(DIRECT_PARTITION), url).then((ok) => {
+      directRes = ok
+      settle('direct')
+    })
+    if (proxyAllowed) {
+      void probeMediaVia(mediaProxySession(), url).then((ok) => {
+        proxyRes = ok
+        settle('proxy')
+      })
+    }
+  })
+}
+
+async function probeAndApplyMedia(url: string): Promise<MediaProbeChoice> {
+  const host = mediaHost(url)
+  const res = await pickMediaRoute(url)
+  await applyMediaRoute(res.route)
+  if (res.ok && host) {
+    mediaRouteCache.set(host, { route: res.route, at: Date.now() })
+    clearMediaBad(host, res.route)
+  }
+  return res
+}
+
+/** 播放前准备媒体线路：优先使用近期验证可用的线路，否则并行探测直连/代理后应用 */
+export async function prepareMediaRoute(url: string, force = false): Promise<MediaRouteChoice> {
+  if (!/^https?:\/\//i.test(url || '')) {
+    return { route: currentMediaRoute ?? 'direct', ok: true, cached: false }
+  }
+  const host = mediaHost(url)
+  const cached = !force && host ? mediaRouteCache.get(host) : undefined
+  if (cached && Date.now() - cached.at < MEDIA_ROUTE_TTL) {
+    await applyMediaRoute(cached.route)
+    return { route: cached.route, ok: true, cached: true }
+  }
+  const res = await probeAndApplyMedia(url)
+  return { route: res.route, ok: res.ok, cached: false }
+}
+
+/**
+ * 媒体播放失败/停滞时的恢复：
+ * 记录当前线路失败、断开并清理旧连接与缓存，然后探测并切换到另一条可用线路。
+ */
+export async function recoverMediaRoute(url: string): Promise<MediaRouteChoice> {
+  if (!/^https?:\/\//i.test(url || '')) {
+    return { route: currentMediaRoute ?? 'direct', ok: true, cached: false }
+  }
+  const host = mediaHost(url)
+  if (host && currentMediaRoute) {
+    const rec = mediaBadRoutes.get(host) ?? { directUntil: 0, proxyUntil: 0 }
+    if (currentMediaRoute === 'direct') rec.directUntil = Date.now() + MEDIA_BAD_TTL
+    else rec.proxyUntil = Date.now() + MEDIA_BAD_TTL
+    mediaBadRoutes.set(host, rec)
+    mediaRouteCache.delete(host)
+  }
+  await closeDefaultSession()
+  const res = await probeAndApplyMedia(url)
+  return { route: res.route, ok: res.ok, cached: false }
+}
+
+/** 彻底重置媒体网络：清空线路记录、断开旧连接与缓存（用于手动重试 / 切换代理节点后） */
+export async function resetMediaNetwork(): Promise<void> {
+  mediaRouteCache.clear()
+  mediaBadRoutes.clear()
+  currentMediaRoute = null
+  await closeDefaultSession()
+}
+
+/** 对话框用：只探测不改变当前线路，返回两条线路各自的可访问情况 */
+export async function probeMediaStatus(url: string): Promise<MediaProbeInfo> {
+  if (!/^https?:\/\//i.test(url || '')) {
+    return { direct: true, proxy: true, route: 'direct', ok: true, message: '本地音频文件无需网络' }
+  }
+  const proxyAllowed = mediaProxyAllowed()
+  const [direct, proxy] = await Promise.all([
+    probeMediaVia(getSession(DIRECT_PARTITION), url, 5000),
+    proxyAllowed
+      ? probeMediaVia(mediaProxySession(), url, 5000)
+      : Promise.resolve(false)
+  ])
+  const cfg = readConfig()
+  const route: MediaRoute = direct
+    ? 'direct'
+    : proxy
+      ? 'proxy'
+      : !proxyAllowed || (cfg.proxyMode ?? 'auto') === 'direct'
+        ? 'direct'
+        : 'proxy'
+  const ok = direct || proxy
+  let message: string
+  if (direct && proxy) message = '音频源直连与代理均可访问'
+  else if (direct) message = '音频源直连可用，已优先使用直连'
+  else if (proxy) message = '音频源需经代理访问，代理线路可用'
+  else message = '音频源直连与代理均无法访问，请在代理软件中切换节点后重试'
+  return { direct, proxy, route, ok, message }
 }
 
 /**

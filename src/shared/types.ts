@@ -440,6 +440,25 @@ export interface TrayStatePayload {
   lyricVisible: boolean
 }
 
+/** 音频媒体播放线路：direct = 直连，proxy = 走配置的代理 */
+export type MediaRoute = 'direct' | 'proxy'
+
+/** 播放前探测并应用媒体线路的结果 */
+export interface MediaRouteChoice {
+  route: MediaRoute
+  ok: boolean
+  cached: boolean
+}
+
+/** 音频源可访问性探测结果（用于卡顿提示弹窗） */
+export interface MediaProbeInfo {
+  direct: boolean
+  proxy: boolean
+  route: MediaRoute
+  ok: boolean
+  message: string
+}
+
 /** 自动更新状态（主进程 -> 侧边栏） */
 export interface UpdaterStatus {
   checking: boolean

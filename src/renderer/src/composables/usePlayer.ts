@@ -293,31 +293,156 @@ let lastPersistAt = 0
 let lastObservedTime = 0
 /** 加载卡住看门狗：loading 持续且进度不动超过阈值时触发提醒 */
 let stuckTimer: ReturnType<typeof setInterval> | null = null
-/** waiting 超时自动重载：代理晚连上时，媒体卡在缓冲，主动 load() 重试一次 */
+/** waiting 超时自动恢复：卡在缓冲时切换线路 / 刷新地址重试，避免一直干等 */
 let waitingRetryTimer: ReturnType<typeof setTimeout> | null = null
-let waitingRetried = false
-const WAITING_RETRY_MS = 8_000
-const STUCK_MS = 20_000
+/** 当前播放 / 重载请求的代次：快速切歌或重试后，旧请求自动失效 */
+let mediaGen = 0
+/** 本次播放已自动恢复的次数（换线路 / 换新地址），达到上限后交给弹窗 */
+let recoverAttempts = 0
+/** 正在恢复媒体（断开旧连接、探测线路、重载）期间忽略旧请求的 error 事件 */
+let recovering = false
+const WAITING_RETRY_MS = 5_000
+const MAX_AUTO_RECOVER = 2
+const STUCK_MS = 15_000
+
 function clearWaitingRetry(): void {
   if (waitingRetryTimer) {
     clearTimeout(waitingRetryTimer)
     waitingRetryTimer = null
   }
 }
-/** 重新加载当前媒体（保留续播点），用于代理恢复后从卡住的缓冲中脱困 */
-function reloadCurrentMedia(): void {
-  const el = audio
-  if (!el || !state.current) return
-  const resumeAt = el.currentTime > 1 ? el.currentTime : (state.resumedFrom || 0)
+
+function mediaSourceOf(track: TrackItem): string {
+  if (state.usingLow && track.lowUrl) return track.lowUrl
+  return track.streamUrl || track.lowUrl
+}
+
+/** 网络音频在加载前先探测线路：优先直连，直连不通自动走代理 */
+async function prepareMediaSource(src: string, force = false): Promise<void> {
+  if (!/^https?:\/\//i.test(src)) return
   try {
-    // load() 会重置媒体；在 loadedmetadata 里重新 seek 到续播点
-    pendingResume = resumeAt
-    el.load()
-    if (!el.paused) void el.play().catch(() => undefined)
+    await window.api.media.prepare(src, force)
   } catch {
-    // 重载失败时保持原状态，交给看门狗提示用户
+    // 探测失败不阻塞播放，播放失败后由恢复流程处理
   }
 }
+
+function loadIntoElement(
+  el: HTMLVideoElement,
+  src: string,
+  gen: number,
+  autoplay: boolean
+): void {
+  if (gen !== mediaGen) return
+  el.src = src
+  el.playbackRate = state.rate
+  el.load()
+  if (autoplay) {
+    void el.play().catch((e: unknown) => {
+      if (gen !== mediaGen) return
+      onPlayRejected(e)
+    })
+  } else {
+    state.loading = false
+  }
+}
+
+/** waiting 一段时间仍无数据时触发自动恢复，每个播放周期最多两次 */
+function scheduleWaitingRecover(): void {
+  if (waitingRetryTimer || recovering || !state.current) return
+  if (recoverAttempts >= MAX_AUTO_RECOVER) return
+  waitingRetryTimer = setTimeout(() => {
+    waitingRetryTimer = null
+    if (recovering || !state.loading || !state.current) return
+    if (recoverAttempts >= MAX_AUTO_RECOVER) return
+    const freshUrl = recoverAttempts >= 1
+    recoverAttempts += 1
+    void recoverPlayback(freshUrl, false)
+  }, WAITING_RETRY_MS)
+}
+
+/**
+ * 媒体播放失败 / 长时间无进度时恢复：
+ * - 清掉卡住的旧连接与缓存；
+ * - 标记刚刚失败的线路，自动切换到另一条线路（直连 / 代理互切）重新探测；
+ * - 第二次恢复还会重新拉取音轨列表换一条新的流地址（处理签名地址过期）；
+ * - hardReset 用于用户手动「重试播放」，同时清空失败线路记录并强制重新探测。
+ */
+async function recoverPlayback(freshUrl: boolean, hardReset: boolean): Promise<void> {
+  if (recovering || !state.current) return
+  recovering = true
+  const gen = ++mediaGen
+  const el = ensureAudio()
+  const resumeAt =
+    el.currentTime > 1 ? el.currentTime : Math.max(state.resumedFrom || 0, state.currentTime || 0)
+  state.loading = true
+  state.error = ''
+  try {
+    if (hardReset) {
+      try {
+        await window.api.media.reset()
+      } catch {
+        // 忽略重置失败
+      }
+      if (gen !== mediaGen) return
+    }
+    if (freshUrl && state.work?.id) {
+      const curKey = state.current.key
+      try {
+        const res = await window.api.tracks.list(state.work.id)
+        if (gen !== mediaGen) return
+        if (res.ok && res.data) {
+          let group = state.group
+            ? res.data.groups.find((g) => g.key === state.group?.key)
+            : undefined
+          let idx = group ? group.tracks.findIndex((t) => t.key === curKey) : -1
+          if (!group || idx < 0) {
+            for (const g of res.data.groups) {
+              const i = g.tracks.findIndex((t) => t.key === curKey)
+              if (i >= 0) {
+                group = g
+                idx = i
+                break
+              }
+            }
+          }
+          if (group && idx >= 0) {
+            state.group = group
+            state.queue = group.tracks
+            state.index = idx
+            state.current = group.tracks[idx]
+            state.needsDownload = !!group.tracks[idx].needsDownload
+          }
+        }
+      } catch {
+        // 刷新地址失败仍用原地址重试
+      }
+      if (gen !== mediaGen) return
+    }
+    const track = state.current
+    if (!track) return
+    const src = mediaSourceOf(track)
+    if (!src) return
+    if (/^https?:\/\//i.test(src)) {
+      try {
+        if (hardReset) await window.api.media.prepare(src, true)
+        else await window.api.media.recover(src)
+      } catch {
+        // 线路探测失败仍用当前设置尝试
+      }
+      if (gen !== mediaGen) return
+    }
+    pendingResume = resumeAt > 1 ? resumeAt : 0
+    state.currentTime = pendingResume
+    lastObservedTime = pendingResume
+    loadIntoElement(el, src, gen, true)
+  } catch {
+    // 恢复失败由看门狗与弹窗兜底
+  } finally {
+    if (gen === mediaGen) recovering = false
+  }
+}
+
 function clearStuckWatch(): void {
   if (stuckTimer) {
     clearInterval(stuckTimer)
@@ -528,27 +653,22 @@ function ensureAudio(): HTMLVideoElement {
   })
   el.addEventListener('waiting', () => {
     state.loading = true
-    // 卡在缓冲时，若一段时间没有恢复，自动重载一次（代理晚连上的场景）
-    if (!waitingRetried) {
-      clearWaitingRetry()
-      waitingRetryTimer = setTimeout(() => {
-        waitingRetryTimer = null
-        waitingRetried = true
-        reloadCurrentMedia()
-      }, WAITING_RETRY_MS)
-    }
+    // 卡在缓冲时，一段时间没有恢复就自动清理连接、切换线路并重载
+    scheduleWaitingRecover()
   })
   el.addEventListener('seeked', () => {
     // seek 完成说明目标位置的数据已到位，可视为不再加载
     lastObservedTime = el.currentTime
     state.currentTime = el.currentTime
     state.loading = false
+    recoverAttempts = 0
     clearWaitingRetry()
   })
   el.addEventListener('playing', () => {
     state.loading = false
     state.playing = true
     state.error = ''
+    recoverAttempts = 0
     clearWaitingRetry()
   })
   el.addEventListener('canplay', () => {
@@ -590,7 +710,8 @@ function playAt(index: number, autoplay = true, resumeOverride?: number): void {
   state.restored = false
   state.loading = true
   lastObservedTime = 0
-  waitingRetried = false
+  recoverAttempts = 0
+  recovering = false
   clearWaitingRetry()
   state.resumedFrom = 0
   state.videoFailed = false
@@ -610,34 +731,52 @@ function playAt(index: number, autoplay = true, resumeOverride?: number): void {
   if (autoplay && state.work) notePlayHistory(state.work, state.group, track, i)
 
   const el = ensureAudio()
-  el.src = track.streamUrl || track.lowUrl
-  el.playbackRate = state.rate
-  el.load()
-  if (autoplay) {
-    void el.play().catch((e: unknown) => {
-      const name = e instanceof Error ? e.name : ''
-      if (name === 'AbortError') return
-      if (name === 'NotAllowedError') {
-        state.loading = false
-        state.playing = false
-        state.error = '点击播放按钮开始'
-        return
-      }
-      if (!tryFallback()) {
-        state.loading = false
-        state.playing = false
-        if (state.needsDownload) {
-          state.error = '此视频需要先下载才能播放，请点下方「下载此视频」'
-        } else if (state.current?.isVideo) {
-          state.videoFailed = true
-          state.error = '视频播放失败：当前编码无法内嵌播放，可点下方「用外部播放器打开」'
-        } else {
-          state.error = '音频加载失败：请检查网络，或更换代理节点 / 刷新代理后重试'
-        }
-      }
-    })
-  } else {
+  const src = track.streamUrl || track.lowUrl
+  const gen = ++mediaGen
+  if (!src) {
     state.loading = false
+    state.error = '音频地址为空，请稍后重试'
+    return
+  }
+  if (/^https?:\/\//i.test(src)) {
+    // 先探测线路（优先直连，失败自动走代理）再加载，避免卡在不可用的线路上
+    void (async () => {
+      await prepareMediaSource(src)
+      if (gen !== mediaGen) return
+      loadIntoElement(el, src, gen, autoplay)
+    })()
+  } else {
+    loadIntoElement(el, src, gen, autoplay)
+  }
+}
+
+function onPlayRejected(e: unknown): void {
+  const name = e instanceof Error ? e.name : ''
+  if (name === 'AbortError') return
+  if (name === 'NotAllowedError') {
+    state.loading = false
+    state.playing = false
+    state.error = '点击播放按钮开始'
+    return
+  }
+  if (!state.needsDownload && !state.current?.isVideo && recoverAttempts < MAX_AUTO_RECOVER) {
+    clearWaitingRetry()
+    const freshUrl = recoverAttempts >= 1
+    recoverAttempts += 1
+    void recoverPlayback(freshUrl, false)
+    return
+  }
+  if (!tryFallback()) {
+    state.loading = false
+    state.playing = false
+    if (state.needsDownload) {
+      state.error = '此视频需要先下载才能播放，请点下方「下载此视频」'
+    } else if (state.current?.isVideo) {
+      state.videoFailed = true
+      state.error = '视频播放失败：当前编码无法内嵌播放，可点下方「用外部播放器打开」'
+    } else {
+      state.error = '音频加载失败：请检查网络，或更换代理节点 / 刷新代理后重试'
+    }
   }
 }
 
@@ -653,12 +792,20 @@ function setQuality(low: boolean): void {
   state.usingLow = low
   state.loading = true
   lastObservedTime = 0
-  waitingRetried = false
+  recoverAttempts = 0
+  recovering = false
+  clearWaitingRetry()
   pendingResume = at > 0 ? at : 0
-  el.src = target
-  el.playbackRate = state.rate
-  el.load()
-  if (wasPlaying) void el.play().catch(() => undefined)
+  const gen = ++mediaGen
+  if (/^https?:\/\//i.test(target)) {
+    void (async () => {
+      await prepareMediaSource(target)
+      if (gen !== mediaGen) return
+      loadIntoElement(el, target, gen, wasPlaying)
+    })()
+  } else {
+    loadIntoElement(el, target, gen, wasPlaying)
+  }
 }
 
 function tryFallback(): boolean {
@@ -669,12 +816,15 @@ function tryFallback(): boolean {
     state.usingLow = true
     state.loading = true
     lastObservedTime = 0
-    waitingRetried = false
+    recoverAttempts = 0
+    recovering = false
     clearWaitingRetry()
+    const gen = ++mediaGen
     el.src = cur.lowUrl
     el.playbackRate = state.rate
     el.load()
     void el.play().catch((e: unknown) => {
+      if (gen !== mediaGen) return
       const name = e instanceof Error ? e.name : ''
       if (name === 'AbortError') return
       state.loading = false
@@ -687,6 +837,14 @@ function tryFallback(): boolean {
 }
 
 function onAudioError(): void {
+  if (recovering) return
+  if (!state.needsDownload && !state.current?.isVideo && recoverAttempts < MAX_AUTO_RECOVER) {
+    clearWaitingRetry()
+    const freshUrl = recoverAttempts >= 1
+    recoverAttempts += 1
+    void recoverPlayback(freshUrl, false)
+    return
+  }
   if (tryFallback()) return
   state.loading = false
   state.playing = false
@@ -1072,11 +1230,11 @@ export function dismissStuck(): void {
   state.stuck = false
 }
 
-/** 供卡顿提醒弹窗的「重试」按钮调用：重新加载媒体并重置重试计数 */
+/** 供卡顿提醒弹窗的「重试」按钮调用：清空旧连接与失败线路，重新获取音频地址并探测线路 */
 export function retryLoad(): void {
-  waitingRetried = false
   state.stuck = false
-  reloadCurrentMedia()
+  recoverAttempts = 0
+  void recoverPlayback(true, true)
 }
 
 /** 读取某作品 / 音轨上次未听完的进度（秒） */

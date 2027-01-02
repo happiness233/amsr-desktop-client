@@ -81,7 +81,11 @@ const api = {
   },
   media: {
     openExternal: (url: string) => invoke('media:open-external', url),
-    fileUrl: (path: string) => invoke('media:file-url', path)
+    fileUrl: (path: string) => invoke('media:file-url', path),
+    prepare: (url: string, force?: boolean) => invoke('media:prepare', url, !!force),
+    recover: (url: string) => invoke('media:recover', url),
+    reset: () => invoke('media:reset'),
+    probe: (url: string) => invoke('media:probe', url)
   },
   proxy: {
     test: (mode: 'direct' | 'system' | 'manual', manualUrl?: string) =>

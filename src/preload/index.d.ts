@@ -17,6 +17,8 @@ import type {
   LoginResult,
   LyricStyle,
   LyricWindowState,
+  MediaProbeInfo,
+  MediaRouteChoice,
   PlaylistCreateParam,
   PlaylistListResult,
   PlaylistUpdateParam,
@@ -71,6 +73,10 @@ export interface HappiEarApi {
   media: {
     openExternal(url: string): Promise<Result>
     fileUrl(path: string): Promise<string>
+    prepare(url: string, force?: boolean): Promise<MediaRouteChoice>
+    recover(url: string): Promise<MediaRouteChoice>
+    reset(): Promise<void>
+    probe(url: string): Promise<MediaProbeInfo>
   }
   proxy: {
     test(mode: 'direct' | 'system' | 'manual', manualUrl?: string): Promise<Result>
